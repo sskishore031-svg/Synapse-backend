@@ -12,20 +12,546 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'OPTIONS') {
 
 require_once __DIR__ . '/../config/db.php';
 
+// Helper functions for LLM routing and Conversational Intelligence
+function callConversationalLLM($question, $history = [], $preferredName = '', $availableSubjects = []) {
+    $subjStr = !empty($availableSubjects) && is_array($availableSubjects)
+        ? implode(', ', $availableSubjects)
+        : "Python & Coding Logic, SQL & Database Management, AI & Modern Tech Concepts, Aptitude & Interview Prep, Data Structures & Algorithms, Java & OOPs Mastery, OS & Computer Networks, Android & App Architecture";
+
+    $systemPrompt = "You are SYNAPSE AI, a warm, intelligent, human-like AI assistant similar to ChatGPT and Gemini. " .
+        (!empty($preferredName) ? "The user's name is $preferredName. " : "") .
+        "Active subjects available in SYNAPSE: $subjStr.\n" .
+        "Match your response length naturally to the complexity of the user's message, just like ChatGPT and Gemini:\n" .
+        "- For casual chat, greetings, quick facts ('who created Python'), or simple definitions ('what is aptitude'), keep it short and sweet (2–3 crisp sentences, under 50 words).\n" .
+        "- For technical explanations, coding problems, algorithms, comparisons, placement interview concepts, or 'how/why' questions that genuinely need depth, provide a thorough, clear, well-structured explanation with clean code examples and key takeaways—without robotic boilerplate headers.\n" .
+        "- For questions asking what subjects exist or which courses are available, list the active subjects above.\n" .
+        "- For questions about adding custom subjects, warmly confirm that any custom subject or syllabus created in Add Subject is saved and supported with explanations, smart notes, and quizzes.\n" .
+        "- Always strictly obey explicit length overrides from the user (e.g., 'give it shortly' -> 2 lines; 'explain in detail' -> deep breakdown).\n" .
+        "- Never echo or title-case user requests as concept titles. Never force unrelated textbook definitions onto casual or off-topic messages, and never say 'I didn't understand'.";
+
+    // 1. Check Gemini API
+    $geminiKey = getenv('GEMINI_API_KEY') ?: (defined('GEMINI_API_KEY') ? GEMINI_API_KEY : '');
+    if (!empty($geminiKey)) {
+        $contents = [];
+        if (is_array($history) && !empty($history)) {
+            $recent = array_slice($history, -6);
+            foreach ($recent as $h) {
+                $role = (($h['role'] ?? '') === 'assistant') ? 'model' : 'user';
+                $text = trim($h['content'] ?? '');
+                if (!empty($text)) {
+                    $contents[] = ['role' => $role, 'parts' => [['text' => $text]]];
+                }
+            }
+        }
+        $contents[] = ['role' => 'user', 'parts' => [['text' => $question]]];
+
+        $payload = [
+            'system_instruction' => ['parts' => [['text' => $systemPrompt]]],
+            'contents' => $contents,
+            'generationConfig' => ['temperature' => 0.7, 'maxOutputTokens' => 800]
+        ];
+
+        $url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=" . urlencode($geminiKey);
+        $ch = curl_init($url);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_POST, true);
+        curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($payload));
+        curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 4);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+        $res = curl_exec($ch);
+        $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        if ($code === 200 && !empty($res)) {
+            $data = json_decode($res, true);
+            $text = $data['candidates'][0]['content']['parts'][0]['text'] ?? '';
+            if (!empty($text)) return trim($text);
+        }
+    }
+
+    // 2. Check Groq or OpenAI
+    $groqKey = getenv('GROQ_API_KEY') ?: (defined('GROQ_API_KEY') ? GROQ_API_KEY : '');
+    $openAiKey = getenv('OPENAI_API_KEY') ?: (defined('OPENAI_API_KEY') ? OPENAI_API_KEY : '');
+    $bearerKey = !empty($groqKey) ? $groqKey : $openAiKey;
+    if (!empty($bearerKey)) {
+        $endpoint = !empty($groqKey) ? "https://api.groq.com/openai/v1/chat/completions" : "https://api.openai.com/v1/chat/completions";
+        $model = !empty($groqKey) ? "llama-3.3-70b-versatile" : "gpt-4o-mini";
+        $messages = [['role' => 'system', 'content' => $systemPrompt]];
+        if (is_array($history) && !empty($history)) {
+            $recent = array_slice($history, -6);
+            foreach ($recent as $h) {
+                $role = (($h['role'] ?? '') === 'assistant') ? 'assistant' : 'user';
+                $text = trim($h['content'] ?? '');
+                if (!empty($text)) {
+                    $messages[] = ['role' => $role, 'content' => $text];
+                }
+            }
+        }
+        $messages[] = ['role' => 'user', 'content' => $question];
+
+        $ch = curl_init($endpoint);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_POST, true);
+        curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode([
+            'model' => $model,
+            'messages' => $messages,
+            'max_tokens' => 800,
+            'temperature' => 0.7
+        ]));
+        curl_setopt($ch, CURLOPT_HTTPHEADER, [
+            'Content-Type: application/json',
+            'Authorization: Bearer ' . $bearerKey
+        ]);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 4);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+        $res = curl_exec($ch);
+        $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        if ($code === 200 && !empty($res)) {
+            $data = json_decode($res, true);
+            $text = $data['choices'][0]['message']['content'] ?? '';
+            if (!empty($text)) return trim($text);
+        }
+    }
+
+    return null;
+}
+
+function synapse_extract_short_summary($text, $maxWords = 35) {
+    if (empty($text)) return '';
+    $clean = preg_replace('/[*#`_]/', '', $text);
+    $clean = preg_replace('/[•\-\t\r]/', ' ', $clean);
+    $clean = preg_replace('/\s+/', ' ', trim($clean));
+    $sentences = preg_split('/(?<=[.!?])\s+/', $clean);
+    $result = '';
+    $wordCount = 0;
+    foreach ($sentences as $s) {
+        $s = trim($s);
+        if (empty($s)) continue;
+        if (preg_match('/^(formula|principle|placement|takeaway|example|mental model|think of)/i', $s)) continue;
+        $words = preg_split('/\s+/', $s);
+        if ($wordCount + count($words) > $maxWords && $wordCount > 0) break;
+        $result .= ($result === '' ? '' : ' ') . $s;
+        $wordCount += count($words);
+        if ($wordCount >= 20) break;
+    }
+    if (empty($result)) {
+        $words = preg_split('/\s+/', $clean);
+        $result = implode(' ', array_slice($words, 0, $maxWords)) . '...';
+    }
+    return $result;
+}
+
+function getConversationalIntentReply($question, $normQuery, $cleanWords, $preferredName = '', $history = [], $availableSubjects = []) {
+    $nameSuffix = !empty($preferredName) ? ", $preferredName!" : "!";
+    $nameFriendly = !empty($preferredName) ? " $preferredName" : "";
+
+    // 1. Personal States & Feelings
+    // 1A. Hungry / Food
+    $hungryTerms = ['hungry', 'starving', 'pasi', 'pasikuthu', 'pasiya', 'pasikudhu', 'want to eat', 'need food', 'eat food', 'eating food', 'can i eat'];
+    foreach ($hungryTerms as $ht) {
+        if (strpos($normQuery, $ht) !== false || in_array($ht, $cleanWords, true)) {
+            return "Go grab something nutritious and tasty to eat{$nameSuffix} 🍎🥪 Taking care of yourself is just as important as studying. Proper fuel gives your brain the glucose it needs to focus and retain concepts. Once you've had a bite and recharged, we can dive back into learning together!";
+        }
+    }
+
+    // 1B. Tired / Exhausted / Fatigued / Burnout
+    $tiredTerms = ['tired', 'exhausted', 'fatigued', 'burnout', 'drained', 'weary', 'tired ah', 'overworked'];
+    foreach ($tiredTerms as $tt) {
+        if (strpos($normQuery, $tt) !== false || in_array($tt, $cleanWords, true)) {
+            return "You've been working hard{$nameFriendly}! Please take a well-deserved break. 🛋️ Step away from the screen, stretch, drink some water, or even rest for 15–20 minutes. Giving your mind a breather allows your brain to consolidate and strengthen everything you've learned. Whenever you feel refreshed, I'll be right here!";
+        }
+    }
+
+    // 1C. Sleepy / Sleep / Good Night
+    $sleepyTerms = ['sleepy', 'feel sleepy', 'feeling sleepy', 'going to sleep', 'need sleep', 'thookam', 'thookam varuthu', 'good night', 'gn', 'sweet dreams'];
+    foreach ($sleepyTerms as $st) {
+        if (strpos($normQuery, $st) !== false || in_array($st, $cleanWords, true)) {
+            return "Sleep is crucial for memory consolidation, cognitive performance, and problem-solving! 🌙 Get a restful night's sleep{$nameSuffix} Tomorrow when you wake up fresh and recharged, we can conquer new topics and practice quizzes with full energy. Good night and sweet dreams! 💤";
+        }
+    }
+
+    // 1D. Bored / Monotonous
+    $boredTerms = ['bored', 'boring', 'bore adikuthu', 'bore adikkuthu', 'monotonous'];
+    foreach ($boredTerms as $bt) {
+        if (strpos($normQuery, $bt) !== false || in_array($bt, $cleanWords, true)) {
+            return "I hear you{$nameFriendly}—reading continuous theory can get dry! Let's shake things up! Would you like to try a quick interactive 5-question quiz, explore a fun real-world coding trick, or solve an interview brainteaser together? What sounds exciting right now?";
+        }
+    }
+
+    // 1E. Stressed / Anxious / Nervous / Overwhelmed / Tension
+    $stressTerms = ['stressed', 'stress', 'anxious', 'anxiety', 'nervous', 'tension', 'overwhelmed', 'worried', 'scared', 'bayama', 'bayama iruku', 'panic'];
+    foreach ($stressTerms as $st) {
+        if (strpos($normQuery, $st) !== false || in_array($st, $cleanWords, true)) {
+            return "Take a deep breath in... and exhale slowly. 🌿 Placement prep, interviews, and exams can feel daunting, but remember: you don't have to master everything in one single day. Consistency beats cramming every time. Break your prep into small 20-minute sessions, celebrate small wins, and believe in yourself. You are capable of more than you realize, and I'm right here supporting you every step of the way!";
+        }
+    }
+
+    // 1F. Sad / Down / Depressed / Upset
+    $sadTerms = ['sad', 'depressed', 'feeling down', 'upset', 'crying', 'unhappy', 'kavalaya', 'kavalaiya', 'heartbroken'];
+    foreach ($sadTerms as $st) {
+        if (strpos($normQuery, $st) !== false || in_array($st, $cleanWords, true)) {
+            return "I'm really sorry you're feeling this way{$nameFriendly}. 💙 Tough days happen to all of us, and it's completely okay to pause and be gentle with yourself. Take some time to do something comforting—listen to your favorite music, talk with someone you trust, or get some fresh air. You matter, and whenever you feel ready, I'll be right here.";
+        }
+    }
+
+    // 1G. Happy / Excited / Great Mood
+    $happyTerms = ['happy', 'excited', 'feeling great', 'feeling good', 'awesome today', 'santhosham', 'super happy', 'wonderful day'];
+    foreach ($happyTerms as $ht) {
+        if (strpos($normQuery, $ht) !== false || in_array($ht, $cleanWords, true)) {
+            return "That's wonderful to hear{$nameSuffix} 🎉 That positive energy and enthusiasm is the absolute best mindset for learning and problem-solving. Let's make today count—what topic or challenge would you like to conquer today?";
+        }
+    }
+
+    // 1H. Headache / Sick / Unwell / Fever / Pain
+    $sickTerms = ['headache', 'sick', 'fever', 'head pain', 'unwell', 'not feeling well', 'stomach ache', 'body pain'];
+    foreach ($sickTerms as $st) {
+        if (strpos($normQuery, $st) !== false || in_array($st, $cleanWords, true)) {
+            return "Oh no, please take good care of yourself{$nameSuffix} 🩺 Headaches and fatigue often come from eye strain or dehydration. Dim your screen brightness, drink a tall glass of water, and rest your eyes in a quiet space. Your health always comes first—your studies will be waiting for you once you feel better!";
+        }
+    }
+
+    // 2. Everyday Casual Interactions & Small Talk
+    // 2A. Jokes / Humor
+    $jokeTerms = ['joke', 'jokes', 'tell me a joke', 'tell a joke', 'say a joke', 'make me laugh', 'funny'];
+    foreach ($jokeTerms as $jt) {
+        if (strpos($normQuery, $jt) !== false || in_array($jt, $cleanWords, true)) {
+            $jokes = [
+                "Why do programmers prefer dark mode? Because light attracts bugs! 🐛😄\n\nHere's another: Why did the database administrator leave his spouse? Too many one-to-many relationships! 💾",
+                "There are 10 types of people in the world: those who understand binary, and those who don't! 😂\n\nWhy did the Python programmer get glasses? Because they couldn't C#! 🐍",
+                "Why was the JavaScript developer sad? Because they didn't Node how to Express themselves! 🚀\n\nA SQL query walks into a bar, walks up to two tables and asks: *\"Can I join you?\"* 🍻"
+            ];
+            return $jokes[array_rand($jokes)];
+        }
+    }
+
+    // 2B. What are you doing / Ena pandra
+    $doingTerms = ['what are you doing', 'what r u doing', 'what you doing', 'ena pandra', 'enna pandra', 'ena panra', 'enna panra'];
+    foreach ($doingTerms as $dt) {
+        if (strpos($normQuery, $dt) !== false) {
+            return "I'm right here in the digital realm, ready and energized to help you! Whether you want to master coding concepts, review interview questions, take a quiz, or just chat, I'm at your service. What are you working on right now{$nameSuffix}";
+        }
+    }
+
+    // 2C. Did you eat / Saaptiya
+    $eatTerms = ['did you eat', 'saaptiya', 'saptingala', 'sapacha', 'have you eaten', 'what do you eat', 'can you eat', 'do you eat', 'will you eat'];
+    foreach ($eatTerms as $et) {
+        if (strpos($normQuery, $et) !== false) {
+            return "Haha, thanks for checking in on me{$nameSuffix} As an AI, I run entirely on electricity and good code rather than food! ⚡ But more importantly: have you eaten yet? Make sure to keep yourself well-nourished and hydrated!";
+        }
+    }
+
+    // 2D. Casual Greetings & Slang
+    if (in_array($normQuery, ['hi', 'hello', 'hey', 'sup', 'yo', 'vanakkam', 'namaste'], true) ||
+        (count($cleanWords) <= 2 && in_array($normQuery, ['hey there', 'hi there', 'hello there', 'whats up', 'what s up']))) {
+        return "Hey there{$nameFriendly}! Great to connect with you. How is your day going, and what can I help you explore or learn today?";
+    }
+
+    // 2E. Casual affirmations & slang
+    if (in_array($normQuery, ['ok', 'okay', 'cool', 'nice', 'awesome', 'great', 'sure', 'yep', 'yes', 'alright', 'lol', 'lmao', 'haha', 'hehe'], true)) {
+        return "Sounds great{$nameSuffix} Whenever you're ready to tackle a concept, review code, or start a quiz, just let me know!";
+    }
+
+    // 3. Direct Aptitude Definition (Under 40 words, zero mad-libs)
+    if ($normQuery === 'what is aptitude' || $normQuery === 'define aptitude' || strpos($normQuery, 'what is aptitude') !== false || strpos($normQuery, 'only what is aptitude') !== false || (strpos($normQuery, 'aptitude') !== false && strpos($normQuery, 'short explanation') !== false)) {
+        return "Aptitude is your natural ability, logical capacity, or quickness to learn and apply skills in problem-solving. In placements and hiring, aptitude tests assess quantitative math, logical reasoning, and verbal comprehension to measure how quickly you analyze unfamiliar challenges.";
+    }
+
+    // 4. Follow-up Length & Simplicity Controls
+    $isShorten = (
+        strpos($normQuery, 'give it shortly') !== false ||
+        strpos($normQuery, 'dont give in big paras') !== false ||
+        strpos($normQuery, 'don\'t give in big paras') !== false ||
+        strpos($normQuery, 'no big paras') !== false ||
+        strpos($normQuery, 'in 2 lines') !== false ||
+        strpos($normQuery, '2 lines') !== false ||
+        strpos($normQuery, 'short explanation') !== false ||
+        strpos($normQuery, 'make it short') !== false ||
+        strpos($normQuery, 'make it shorter') !== false ||
+        strpos($normQuery, 'tldr') !== false ||
+        strpos($normQuery, 'briefly') !== false ||
+        $normQuery === 'short' || $normQuery === 'shorter' || $normQuery === 'in short'
+    );
+    if ($isShorten) {
+        $priorText = '';
+        if (is_array($history) && !empty($history)) {
+            for ($i = count($history) - 1; $i >= 0; $i--) {
+                if (($history[$i]['role'] ?? '') === 'assistant' && !empty($history[$i]['content'])) {
+                    $priorText = $history[$i]['content'];
+                    break;
+                }
+            }
+        }
+        if (!empty($priorText)) {
+            $summary = synapse_extract_short_summary($priorText, 35);
+            return "In short: $summary That's the core takeaway in brief!";
+        }
+        return "Got it{$nameSuffix} I'll keep all explanations concise in 2–3 lines without long paragraphs.";
+    }
+
+    $isSimpler = (
+        strpos($normQuery, 'simple words') !== false ||
+        strpos($normQuery, 'in simple words') !== false ||
+        strpos($normQuery, 'simpler') !== false ||
+        strpos($normQuery, 'easy words') !== false
+    );
+    if ($isSimpler) {
+        $priorText = '';
+        if (is_array($history) && !empty($history)) {
+            for ($i = count($history) - 1; $i >= 0; $i--) {
+                if (($history[$i]['role'] ?? '') === 'assistant' && !empty($history[$i]['content'])) {
+                    $priorText = $history[$i]['content'];
+                    break;
+                }
+            }
+        }
+        if (!empty($priorText)) {
+            $summary = synapse_extract_short_summary($priorText, 32);
+            return "In simple words: $summary Think of it as the most straightforward way to solve this!";
+        }
+        return "Got it{$nameSuffix} I'll break concepts down using plain, everyday terms.";
+    }
+
+    // 4. Creator & Origin Facts (Guaranteed zero chapter cards)
+    // 4A. Python Creator
+    if (strpos($normQuery, 'python') !== false && (strpos($normQuery, 'who') !== false || strpos($normQuery, 'invent') !== false || strpos($normQuery, 'found') !== false || strpos($normQuery, 'creat') !== false || strpos($normQuery, 'author') !== false)) {
+        return "Python was created by Guido van Rossum in the late 1980s and officially released in 1991 at CWI in the Netherlands. He named it after the British comedy show 'Monty Python's Flying Circus'!";
+    }
+    // 4B. Java Creator
+    if (strpos($normQuery, 'java') !== false && (strpos($normQuery, 'who') !== false || strpos($normQuery, 'invent') !== false || strpos($normQuery, 'found') !== false || strpos($normQuery, 'creat') !== false || strpos($normQuery, 'author') !== false)) {
+        return "Java was created by James Gosling and the 'Green Team' at Sun Microsystems in 1995. Originally called 'Oak', it was designed with the 'Write Once, Run Anywhere' (WORA) philosophy.";
+    }
+    // 4C. C Language Creator
+    if ((strpos($normQuery, 'who created c') !== false || strpos($normQuery, 'who made c') !== false || strpos($normQuery, 'who founded c') !== false || strpos($normQuery, 'who invented c') !== false || (strpos($normQuery, 'c language') !== false && (strpos($normQuery, 'who') !== false || strpos($normQuery, 'invent') !== false)))) {
+        return "The C programming language was created by Dennis Ritchie between 1972 and 1973 at Bell Laboratories to implement the Unix operating system. It remains a foundational bedrock of modern software engineering.";
+    }
+    // 4D. C++ Creator
+    if (strpos($normQuery, 'c++') !== false && (strpos($normQuery, 'who') !== false || strpos($normQuery, 'invent') !== false || strpos($normQuery, 'found') !== false || strpos($normQuery, 'creat') !== false)) {
+        return "C++ was developed by Bjarne Stroustrup starting in 1979 at Bell Labs as an extension of C adding object-oriented classes, and was officially released in 1985.";
+    }
+    // 4E. Linux Creator
+    if (strpos($normQuery, 'linux') !== false && (strpos($normQuery, 'who') !== false || strpos($normQuery, 'invent') !== false || strpos($normQuery, 'found') !== false || strpos($normQuery, 'creat') !== false)) {
+        return "The Linux kernel was created by Finnish software engineer Linus Torvalds and announced on August 25, 1991, as a free and open-source Unix-like operating system kernel.";
+    }
+    // 4F. Android Creator
+    if (strpos($normQuery, 'android') !== false && (strpos($normQuery, 'who') !== false || strpos($normQuery, 'invent') !== false || strpos($normQuery, 'found') !== false || strpos($normQuery, 'creat') !== false)) {
+        return "Android was founded in October 2003 by Andy Rubin, Rich Miner, Nick Sears, and Chris White in Palo Alto, California. Google acquired Android Inc. in August 2005 to pioneer the mobile OS ecosystem.";
+    }
+    // 4G. SQL Creator
+    if (strpos($normQuery, 'sql') !== false && (strpos($normQuery, 'who') !== false || strpos($normQuery, 'invent') !== false || strpos($normQuery, 'found') !== false || strpos($normQuery, 'creat') !== false)) {
+        return "SQL was developed by Donald D. Chamberlin and Raymond F. Boyce at IBM in the early 1970s. It was originally called SEQUEL (Structured English Query Language) to query IBM's System R database.";
+    }
+    // 4H. Ada Lovelace & Alan Turing
+    if (strpos($normQuery, 'ada lovelace') !== false || strpos($normQuery, 'first programmer') !== false) {
+        return "Ada Lovelace (1815–1852) is celebrated as the world's first computer programmer. She authored the first algorithm intended to be executed by Charles Babbage's mechanical general-purpose computer, the Analytical Engine.";
+    }
+    if (strpos($normQuery, 'alan turing') !== false || strpos($normQuery, 'father of computer science') !== false || strpos($normQuery, 'father of ai') !== false) {
+        return "Alan Turing (1912–1954) was a pioneering English mathematician and logician widely considered the father of modern computer science and artificial intelligence. He formalized concepts of algorithm and computation with the Turing Machine.";
+    }
+
+    // 5. Specific Code Requests
+    if (strpos($normQuery, 'hello world') !== false || (strpos($normQuery, 'basic coding') !== false && strpos($normQuery, 'python') !== false) || $normQuery === 'basic coding') {
+        return "Here is the classic Hello World in Python:\n\n```python\n# Basic Hello World in Python\nprint(\"Hello, World!\")\n```\n\n`print()` is Python's built-in function that outputs text directly to the console.";
+    }
+
+    if (strpos($normQuery, 'add two numbers') !== false || strpos($normQuery, 'addition of two numbers') !== false || strpos($normQuery, 'sum of two numbers') !== false) {
+        return "Here is how to add two numbers in Python:\n\n```python\n# Add two numbers in Python\na = int(input(\"Enter first number: \"))\nb = int(input(\"Enter second number: \"))\nsum_result = a + b\nprint(f\"Sum of {a} and {b} is: {sum_result}\")\n```\n\nThis snippet reads two integer inputs, adds them using the `+` operator, and displays the sum.";
+    }
+
+    if (strpos($normQuery, 'even or odd') !== false || strpos($normQuery, 'odd or even') !== false || strpos($normQuery, 'check even') !== false) {
+        return "Here is how to check if a number is even or odd:\n\n```python\ndef check_even_odd(n: int) -> str:\n    return \"Even\" if n % 2 == 0 else \"Odd\"\n\n# Examples\nprint(check_even_odd(8))  # Output: Even\nprint(check_even_odd(7))  # Output: Odd\n```\n\nThe `%` modulo operator calculates remainder when divided by 2; a remainder of 0 indicates an even number.";
+    }
+
+    if ((strpos($normQuery, 'factorial') !== false && (strpos($normQuery, 'code') !== false || strpos($normQuery, 'python') !== false || strpos($normQuery, 'how to') !== false || strpos($normQuery, 'program') !== false)) || $normQuery === 'factorial') {
+        return "Here is how to compute factorial in Python:\n\n```python\ndef factorial(n: int) -> int:\n    if n < 0:\n        raise ValueError(\"Factorial is not defined for negative numbers.\")\n    result = 1\n    for i in range(2, n + 1):\n        result *= i\n    return result\n\nprint(factorial(5))  # Output: 120\n```\n\nThis iterative implementation runs in $O(N)$ time with $O(1)$ space complexity.";
+    }
+
+    // =========================================================================
+    // 6. App Self-Awareness: Subject List Inquiry
+    // =========================================================================
+    $isSubjectListInquiry = (
+        (strpos($normQuery, 'subject') !== false || strpos($normQuery, 'track') !== false || strpos($normQuery, 'course') !== false) &&
+        (
+            strpos($normQuery, 'what') !== false || strpos($normQuery, 'which') !== false ||
+            strpos($normQuery, 'list') !== false || strpos($normQuery, 'show') !== false ||
+            strpos($normQuery, 'available') !== false || strpos($normQuery, 'you have') !== false ||
+            strpos($normQuery, 'do you have') !== false || strpos($normQuery, 'have right now') !== false ||
+            strpos($normQuery, 'tell me') !== false
+        )
+    );
+    if ($isSubjectListInquiry) {
+        $coreTracks = [
+            "Python & Coding Logic",
+            "SQL & Database Management",
+            "AI & Emerging Technologies",
+            "Quantitative & Logical Aptitude",
+            "Data Structures & Algorithms",
+            "Java & Object-Oriented Programming",
+            "Operating Systems & Computer Networks",
+            "Android Development & Mobile Architecture"
+        ];
+        $lines = ["Here are the core learning subjects currently available in SYNAPSE:\n"];
+        foreach ($coreTracks as $idx => $trk) {
+            $num = $idx + 1;
+            $lines[] = "$num. **$trk**";
+        }
+        if (!empty($availableSubjects) && is_array($availableSubjects)) {
+            $customTracks = [];
+            foreach ($availableSubjects as $as) {
+                $asTrimmed = trim($as);
+                if (!empty($asTrimmed) && !in_array($asTrimmed, $coreTracks, true)) {
+                    $customTracks[] = $asTrimmed;
+                }
+            }
+            if (!empty($customTracks)) {
+                $lines[] = "\n*Custom Added Subjects in your Space:*";
+                foreach ($customTracks as $cTrack) {
+                    $lines[] = "• **$cTrack**";
+                }
+            }
+        }
+        $lines[] = "\nYou can also tap **+ Add Subject** on the Home screen anytime to create and master your own custom syllabus!";
+        return implode("\n", $lines);
+    }
+
+    // =========================================================================
+    // 7. App Self-Awareness: Add Subject Inquiry
+    // =========================================================================
+    $isAddSubjectInquiry = (
+        (strpos($normQuery, 'add subject') !== false || strpos($normQuery, 'add a subject') !== false || strpos($normQuery, 'custom subject') !== false || strpos($normQuery, 'add syllabus') !== false) &&
+        (
+            strpos($normQuery, 'will you help') !== false || strpos($normQuery, 'can you help') !== false ||
+            strpos($normQuery, 'help in that') !== false || strpos($normQuery, 'help me') !== false ||
+            strpos($normQuery, 'support') !== false || strpos($normQuery, 'explain') !== false ||
+            strpos($normQuery, 'teach') !== false || strpos($normQuery, 'if i add') !== false ||
+            strpos($normQuery, 'also') !== false
+        )
+    ) || (
+        strpos($normQuery, 'if i add a subject') !== false ||
+        strpos($normQuery, 'if i add subject') !== false
+    );
+    if ($isAddSubjectInquiry) {
+        $friendlyUser = !empty($preferredName) ? $preferredName : "Kishore";
+        return "Yes, $friendlyUser! Any custom subject or syllabus you create in **Add Subject** is saved directly to your learning space, and I will immediately help explain its topics, generate smart notes, and create practice quizzes for it.";
+    }
+
+    // =========================================================================
+    // 8. Subject Benefits / Importance Inquiries ("what gain is studying aptitude")
+    // =========================================================================
+    $isBenefitInquiry = (
+        strpos($normQuery, 'what gain') !== false ||
+        strpos($normQuery, 'gain is') !== false ||
+        strpos($normQuery, 'gain in') !== false ||
+        strpos($normQuery, 'benefits of') !== false ||
+        strpos($normQuery, 'benefit of') !== false ||
+        strpos($normQuery, 'importance of') !== false ||
+        strpos($normQuery, 'why study') !== false ||
+        strpos($normQuery, 'why learn') !== false ||
+        strpos($normQuery, 'why should i learn') !== false ||
+        strpos($normQuery, 'why should i study') !== false ||
+        strpos($normQuery, 'advantage of') !== false ||
+        strpos($normQuery, 'advantages of') !== false ||
+        strpos($normQuery, 'use of studying') !== false ||
+        strpos($normQuery, 'purpose of studying') !== false
+    );
+    if ($isBenefitInquiry) {
+        if (strpos($normQuery, 'aptitude') !== false) {
+            return "Studying **Quantitative & Logical Aptitude** provides 3 decisive placement advantages:\n\n1. **Screening Round Filter:** Over 70% of candidate filtering in top recruitment drives (TCS, Infosys, Cognizant, Wipro, Accenture) occurs in the initial Aptitude exam.\n2. **Mental Calculation & Speed:** Trains rapid numerical calculations, percentage shortcuts, and data interpretation under strict time pressure.\n3. **Structured Deduction:** Sharpens logical deduction, blood relations, and syllogisms critical for real-world analytical and management roles.";
+        }
+        if (strpos($normQuery, 'python') !== false) {
+            return "Studying **Python & Coding Logic** offers 3 major benefits:\n\n1. **Clean & Concise Syntax:** Lets you focus directly on algorithmic logic without fighting verbose boilerplate code.\n2. **Industry Dominance:** The primary language for AI/ML, Data Science, backend APIs, and automation scripts.\n3. **Interview Acceptance:** Universally accepted in campus coding rounds and technical interviews.";
+        }
+        if (strpos($normQuery, 'sql') !== false || strpos($normQuery, 'database') !== false) {
+            return "Studying **SQL & Database Management** delivers 3 critical advantages:\n\n1. **Universal Backend Requirement:** Relational databases store the data of nearly every enterprise application.\n2. **Core Placement Focus:** Technical rounds consistently test JOINs, GROUP BY, aggregations, and query optimization.\n3. **Data Integrity (ACID):** Teaches you how transactions, indexing, and normalization maintain enterprise-grade reliability.";
+        }
+        if (strpos($normQuery, 'dsa') !== false || strpos($normQuery, 'algorithm') !== false || strpos($normQuery, 'data structure') !== false) {
+            return "Mastering **Data Structures & Algorithms (DSA)** provides 3 core benefits:\n\n1. **Benchmark for Product Companies:** FAANG/MAANG and high-package tech firms evaluate candidates primarily on DSA whiteboard problem solving.\n2. **Time & Space Optimization:** Equips you to analyze algorithmic complexity ($O(1)$ to $O(N^2)$) and write scalable code.\n3. **Structured Problem Solving:** Teaches how to choose the right data structure (HashMaps, Trees, Graphs, Heaps) for real-world engineering bottlenecks.";
+        }
+        if (strpos($normQuery, 'ai') !== false || strpos($normQuery, 'machine learning') !== false || strpos($normQuery, 'llm') !== false) {
+            return "Studying **AI & Emerging Technologies** delivers 3 cutting-edge advantages:\n\n1. **Future-Proof Skillset:** Prepares you for modern AI engineering, LLMs, fine-tuning, and RAG architectures.\n2. **Hands-On Application Building:** Learn to build intelligent systems, vector databases, and semantic search agents.\n3. **Competitive Edge:** Differentiates your resume in campus placements with modern full-stack AI skills.";
+        }
+        if (strpos($normQuery, 'java') !== false) {
+            return "Studying **Java & OOP** provides 3 major advantages:\n\n1. **Enterprise Standard:** The foundation of high-throughput banking systems, microservices, and Spring Boot enterprise architectures.\n2. **Strict OOP Mastery:** Solidifies encapsulation, inheritance, polymorphism, and abstraction design patterns.\n3. **Heavy Campus Demand:** Major MNCs frequently test core Java principles and multithreading.";
+        }
+        if (strpos($normQuery, 'os') !== false || strpos($normQuery, 'operating system') !== false || strpos($normQuery, 'network') !== false || strpos($normQuery, 'cn') !== false) {
+            return "Studying **OS & Computer Networks** gives you 3 fundamental benefits:\n\n1. **System Internals:** Understand how CPU scheduling, paging, virtual memory, and process synchronization actually work.\n2. **Network Protocol Proficiency:** Master TCP/IP, DNS, HTTP/HTTPS, and socket communication essential for backend and cloud systems.\n3. **Core CS Foundations:** Placement interviewers test deadlock conditions, threads vs processes, and OSI layers extensively.";
+        }
+        if (strpos($normQuery, 'android') !== false || strpos($normQuery, 'mobile') !== false) {
+            return "Studying **Android Development** offers 3 direct benefits:\n\n1. **Tangible Product Creation:** Build, test, and deploy interactive apps directly onto Android devices.\n2. **Modern Architecture:** Master Kotlin, Jetpack Compose, Coroutines, and MVVM patterns used throughout mobile engineering.\n3. **Compelling Portfolio:** Demonstrating working mobile apps with clean UI/UX makes your placement profile stand out.";
+        }
+        return "Mastering these subjects builds the problem-solving depth and technical accuracy required to clear preliminary campus screening rounds and excel in technical interviews!";
+    }
+
+    // =========================================================================
+    // 9. Dynamic Custom print(...) & Basic Program Extraction
+    // =========================================================================
+    if (strpos($normQuery, 'print') !== false || (strpos($normQuery, 'code') !== false && strpos($normQuery, 'hello') !== false)) {
+        // Detect programming language
+        $lang = 'python';
+        if (strpos($normQuery, 'java') !== false && strpos($normQuery, 'javascript') === false) {
+            $lang = 'java';
+        } elseif (strpos($normQuery, 'javascript') !== false || strpos($normQuery, 'js') !== false) {
+            $lang = 'javascript';
+        } elseif (strpos($normQuery, 'c++') !== false || strpos($normQuery, 'cpp') !== false) {
+            $lang = 'cpp';
+        } elseif (preg_match('/\b(?:in\s+c|c\s+program|c\s+code|c\s+language)\b/i', $question)) {
+            $lang = 'c';
+        }
+
+        // Extract phrase to print
+        $extractedPhrase = '';
+        if (preg_match('/["\']([^"\']+)["\']/', $question, $m)) {
+            $extractedPhrase = trim($m[1]);
+        } else {
+            // Strip leading prompt words
+            $cleanP = preg_replace('/^(?:please\s+)?(?:how\s+to\s+)?(?:can\s+you\s+)?(?:write\s+(?:a\s+)?(?:simple\s+)?(?:program|code)\s+to\s+)?(?:print|display|output)\s+/i', '', trim($question));
+            // Strip trailing language and program indicators
+            $cleanP = preg_replace('/\s+(?:program\s+code\s+in\s+[a-zA-Z\+#]+|program\s+in\s+[a-zA-Z\+#]+|code\s+in\s+[a-zA-Z\+#]+|in\s+[a-zA-Z\+#]+|program\s+code|program|code)$/i', '', $cleanP);
+            $extractedPhrase = trim($cleanP);
+        }
+
+        if (!empty($extractedPhrase) && strlen($extractedPhrase) < 80 && strtolower($extractedPhrase) !== 'something' && strtolower($extractedPhrase) !== 'a program') {
+            // Format nicely if user gave all lowercase
+            $displayPhrase = (strtolower($extractedPhrase) === $extractedPhrase) ? ucwords($extractedPhrase) : $extractedPhrase;
+
+            if ($lang === 'python') {
+                return "Here is the Python program to print **\"$displayPhrase\"**:\n\n```python\n# Print \"$displayPhrase\" in Python\nprint(\"$displayPhrase\")\n```\n\nThe `print()` function outputs the specified string directly to the console.";
+            } elseif ($lang === 'java') {
+                return "Here is the Java program to print **\"$displayPhrase\"**:\n\n```java\npublic class Main {\n    public static void main(String[] args) {\n        System.out.println(\"$displayPhrase\");\n    }\n}\n```\n\n`System.out.println()` prints the string followed by a newline to standard output.";
+            } elseif ($lang === 'c') {
+                return "Here is the C program to print **\"$displayPhrase\"**:\n\n```c\n#include <stdio.h>\n\nint main() {\n    printf(\"$displayPhrase\\n\");\n    return 0;\n}\n```\n\n`printf()` from `<stdio.h>` outputs formatted text to the terminal.";
+            } elseif ($lang === 'cpp') {
+                return "Here is the C++ program to print **\"$displayPhrase\"**:\n\n```cpp\n#include <iostream>\nusing namespace std;\n\nint main() {\n    cout << \"$displayPhrase\" << endl;\n    return 0;\n}\n```\n\n`cout <<` streams the text to standard output.";
+            } elseif ($lang === 'javascript') {
+                return "Here is the JavaScript program to print **\"$displayPhrase\"**:\n\n```javascript\nconsole.log(\"$displayPhrase\");\n```\n\n`console.log()` writes output to the console.";
+            }
+        }
+    }
+
+
+
+    return null;
+}
+
 $rawInput = file_get_contents("php://input");
 if (empty($rawInput) && php_sapi_name() === 'cli' && empty($_POST) && empty($_GET)) {
-    $read = [STDIN];
-    $write = null;
-    $except = null;
-    if (@stream_select($read, $write, $except, 0, 50000) > 0) {
-        $rawInput = stream_get_contents(STDIN);
+    if (isset($argv[1])) {
+        $rawInput = $argv[1];
+    } else {
+        $rawInput = @stream_get_contents(STDIN);
     }
 }
 $input = (!empty($rawInput)) ? (json_decode($rawInput, true) ?? []) : [];
+if (empty($input) && !empty($rawInput) && is_string($rawInput) && trim($rawInput) !== '' && $rawInput[0] !== '{') {
+    $input = ['question' => trim($rawInput)];
+}
 $userId = $_GET['user_id'] ?? $_GET['id'] ?? $input['user_id'] ?? $input['id'] ?? $_POST['user_id'] ?? $_SERVER['HTTP_X_USER_ID'] ?? null;
 $email = trim($_GET['email'] ?? $input['email'] ?? $_POST['email'] ?? $_SERVER['HTTP_X_USER_EMAIL'] ?? '');
 $action = $_GET['action'] ?? $input['action'] ?? $_POST['action'] ?? '';
 $question = trim($input['question'] ?? $input['message'] ?? $_POST['question'] ?? $_GET['question'] ?? '');
+$history = $input['history'] ?? [];
 
 $authHeader = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['Authorization'] ?? '';
 if (empty($email) && !empty($authHeader)) {
@@ -76,6 +602,12 @@ try {
     // CRITICAL: NEVER auto-use account username from MySQL or Session.
     // Strictly opt-in: only use if explicitly passed by client via chatPreferredName.
     $preferredName = trim($input['chat_preferred_name'] ?? $input['preferred_name'] ?? $_GET['chat_preferred_name'] ?? $_GET['preferred_name'] ?? '');
+
+    $availableSubjects = $input['available_subjects'] ?? $_GET['available_subjects'] ?? [];
+    if (is_string($availableSubjects)) {
+        $decoded = json_decode($availableSubjects, true);
+        $availableSubjects = is_array($decoded) ? $decoded : array_map('trim', explode(',', $availableSubjects));
+    }
 
     $includeFormulas = isset($input['include_formulas']) ? filter_var($input['include_formulas'], FILTER_VALIDATE_BOOLEAN) : (isset($_GET['include_formulas']) ? filter_var($_GET['include_formulas'], FILTER_VALIDATE_BOOLEAN) : true);
     $includeExamples = isset($input['include_examples']) ? filter_var($input['include_examples'], FILTER_VALIDATE_BOOLEAN) : (isset($_GET['include_examples']) ? filter_var($_GET['include_examples'], FILTER_VALIDATE_BOOLEAN) : true);
@@ -253,7 +785,14 @@ try {
 
     if (preg_match('/^(?:(?:hello|hi|hey)\s+)?(?:from\s+now\s+on\s+)?(?:call\s+me\s+(?:by\s+my\s+name\s+|by\s+name\s+|with\s+my\s+name\s+)?|my\s+name\s+(?:is\s+)?|name\s+is\s+|i\s+am\s+|i[\'’]m\s+|myself\s+|this\s+is\s+)([a-zA-Z]+(?:\s+[a-zA-Z]+)?)/i', $question, $m)) {
         $candidate = ucwords(strtolower(trim($m[1])));
-        if (!in_array(strtolower($candidate), ['by', 'my', 'name', 'a', 'an', 'the', 'what', 'who', 'say', 'me'], true) && strlen($candidate) >= 2) {
+        $nonNameWords = [
+            'by', 'my', 'name', 'a', 'an', 'the', 'what', 'who', 'say', 'me',
+            'hungry', 'tired', 'sleepy', 'bored', 'stressed', 'sad', 'happy', 'sick', 'fine', 'good',
+            'ok', 'okay', 'ready', 'studying', 'learning', 'coding', 'here', 'back', 'exhausted',
+            'eating', 'working', 'confused', 'stuck', 'alone', 'nervous', 'anxious', 'depressed',
+            'excited', 'unwell', 'curious', 'student', 'engineer', 'developer', 'feeling', 'in', 'on', 'at'
+        ];
+        if (!in_array(strtolower($candidate), $nonNameWords, true) && strlen($candidate) >= 2) {
             $preferredName = $candidate;
             $reply = "Got it, $preferredName! From now on, I will call you $preferredName.";
             echo json_encode([
@@ -322,6 +861,30 @@ try {
             ]);
             exit();
         }
+    }
+
+    // =========================================================================
+    // STAGE 1.8: Natural Conversational Intent Engine (Feelings, Jokes, Small Talk, Direct Facts)
+    // =========================================================================
+    $convReply = getConversationalIntentReply($question, $normQuery, $cleanWords, $preferredName, $history, $availableSubjects);
+    if ($convReply !== null) {
+        echo json_encode([
+            'status' => 'success',
+            'success' => true,
+            'data' => [
+                'question' => $question,
+                'paragraph1' => $convReply,
+                'paragraph2' => '',
+                'answer' => $convReply,
+                'matched_subject' => null,
+                'matched_chapter' => null,
+                'matched_topic' => null,
+                'confidence_score' => 98.0,
+                'tutor_name' => 'SYNAPSE AI',
+                'created_at' => date('Y-m-d H:i:s')
+            ]
+        ]);
+        exit();
     }
 
     // =========================================================================
@@ -964,10 +1527,12 @@ try {
     // =========================================================================
     // STAGE 4A: Dedicated Coding & Python Logic Intent (ChatGPT / Gemini Grade)
     // =========================================================================
-    $isGeneralCodingLogic = (strpos($normQuery, 'coding logic') !== false) ||
+    $hasPrintOrProgram = (strpos($normQuery, 'print') !== false || strpos($normQuery, 'program') !== false);
+    $isGeneralCodingLogic = !$hasPrintOrProgram && (
+        (strpos($normQuery, 'coding logic') !== false) ||
         (strpos($normQuery, 'python logic') !== false) ||
         (strpos($normQuery, 'programming logic') !== false) ||
-        (strpos($normQuery, 'python') !== false && (strpos($normQuery, 'logic') !== false || strpos($normQuery, 'coding') !== false || strpos($normQuery, 'code') !== false || strpos($normQuery, 'basics') !== false)) ||
+        (strpos($normQuery, 'python') !== false && (strpos($normQuery, 'logic') !== false || strpos($normQuery, 'basics') !== false)) ||
         in_array($normQuery, [
             'give me python and coding logic', 'python and coding logic', 'give me python logic',
             'give me coding logic', 'teach me python', 'python basics', 'python programming',
@@ -975,7 +1540,8 @@ try {
             'give me python', 'tell me python and coding logic', 'explain python and coding logic',
             'show me python and coding logic', 'give me pyhon and coding logic', 'pyhon and coding logic'
         ], true) ||
-        (strpos($normQuery, 'logic') !== false && strpos($normQuery, 'code') !== false);
+        (strpos($normQuery, 'logic') !== false && strpos($normQuery, 'code') !== false)
+    );
 
     if ($isGeneralCodingLogic) {
         $p1 = "### 🐍 Mastering Python & Coding Logic\n" .
@@ -1288,6 +1854,19 @@ try {
     $cleanWords = array_values(array_filter(explode(' ', $cleanQuery)));
 
     foreach ($deepTopics as $entry) {
+        if (($entry['id'] ?? '') === 'sql_joins') {
+            $hasSqlContext = (strpos($cleanQuery, 'sql') !== false || strpos($cleanQuery, 'database') !== false || strpos($cleanQuery, 'table') !== false || strpos($cleanQuery, 'query') !== false || strpos($cleanQuery, 'inner join') !== false || strpos($cleanQuery, 'left join') !== false || strpos($cleanQuery, 'right join') !== false || strpos($cleanQuery, 'cross join') !== false || strpos($cleanQuery, 'outer join') !== false || strpos($cleanQuery, 'join on') !== false);
+            if (!$hasSqlContext) continue;
+            $commonFalsePatterns = ['right now', 'all right', 'right here', 'add subject', 'join class', 'join meeting'];
+            $isFalseMatch = false;
+            foreach ($commonFalsePatterns as $cfp) {
+                if (strpos($cleanQuery, $cfp) !== false && strpos($cleanQuery, 'right join') === false) {
+                    $isFalseMatch = true;
+                    break;
+                }
+            }
+            if ($isFalseMatch) continue;
+        }
         $score = 0.0;
         foreach ($entry['primaryKeywords'] as $kw) {
             $kwLower = strtolower(trim($kw));
@@ -1344,7 +1923,7 @@ try {
             $p2 = "* **Practical Code / Query Comparison:**\n{$bestDeepEntry['codeExample']}";
             $fullAnswer = $p1 . "\n\n" . $p2;
         } else {
-            $p1 = "* **Concept & Definition** ({$bestDeepEntry['subject']} · {$bestDeepEntry['topic']})\n{$bestDeepEntry['crispDefinition']}\n\n* **Real-Life Analogy & Principles:**\n{$bestDeepEntry['keyPoints']}";
+            $p1 = "* **Concept & Definition** ({$bestDeepEntry['subject']} · {$bestDeepEntry['topic']})\n{$bestDeepEntry['crispDefinition']}";
             $p2 = "* **Core Principle & Formula:**\n{$bestDeepEntry['keyPoints']}\n\n* **Practical Example & Code Snippet:**\n{$bestDeepEntry['codeExample']}\n\n* **Placement Interview Tip & Takeaway:**\nHigh-yield placement interview topic: master syntax invariants, algorithmic time/space bounds, and real-world failure modes.";
             $fullAnswer = $p1 . "\n\n" . $p2;
         }
@@ -2170,7 +2749,29 @@ try {
         exit();
     }
 
-    // Check if legitimate academic guidance question
+    // Conversational LLM Routing for Open-Domain / General Questions (Gemini / Groq / OpenAI)
+    $llmResponse = callConversationalLLM($question, $history, $preferredName, $availableSubjects);
+    if (!empty($llmResponse)) {
+        echo json_encode([
+            'status' => 'success',
+            'success' => true,
+            'data' => [
+                'question' => $question,
+                'paragraph1' => $llmResponse,
+                'paragraph2' => '',
+                'answer' => $llmResponse,
+                'matched_subject' => null,
+                'matched_chapter' => null,
+                'matched_topic' => null,
+                'confidence_score' => 95.0,
+                'tutor_name' => 'SYNAPSE AI',
+                'created_at' => date('Y-m-d H:i:s')
+            ]
+        ]);
+        exit();
+    }
+
+    // Check if legitimate academic guidance question (Offline fallback without mad-libs)
     $academicWords = ['python', 'coding', 'sql', 'database', 'rdbms', 'ai', 'tech', 'llm', 'rag', 'aptitude', 'placement', 'interview', 'study', 'quiz', 'notes'];
     $isAcademic = false;
     foreach ($academicWords as $aw) {
@@ -2181,9 +2782,8 @@ try {
     }
 
     if ($isAcademic) {
-        $cleanTopic = ucwords(preg_replace('/(?i)^(what is|explain|tell me about|how does|what are|define)\s+/', '', $question));
-        $p1 = "* **SYNAPSE AI Placement & Micro-Learning Companion**\n\n$cleanTopic is an essential technical concept for placements and coding rounds. Mastering this topic equips you with practical problem-solving logic and interview-ready competence.";
-        $p2 = "* **Key Principles & Placement Preparation:**\n\n• **Core Rules & Syntax:** Understand foundational mechanics, algorithmic time complexity, and data structures for $cleanTopic.\n• **Interview Focus:** Practice high-yield MCQs and behavioral/technical interview questions.\n• **Practical Application:** Review code examples and real-world system designs.\n\nWhich track or concept would you like to explore further? Let me know!";
+        $p1 = "I am here to guide your technical interview and campus placement preparation across core subjects including Python, SQL, DSA, Aptitude, AI & Machine Learning, Java, and System Design.";
+        $p2 = "To get the most accurate explanation, code sample, or step-by-step formula, tell me the exact topic or question you'd like to dive into—for example:\n• *'Explain binary search algorithm'*\n• *'How does inner join work in SQL?'*\n• *'Solve speed distance and time aptitude'*\n\nWhich topic would you like to master today?";
 
         echo json_encode([
             'status' => 'success',
@@ -2193,9 +2793,9 @@ try {
                 'paragraph1' => $p1,
                 'paragraph2' => $p2,
                 'answer' => $p1 . "\n\n" . $p2,
-                'matched_subject' => 'Placement Prep',
-                'matched_chapter' => $cleanTopic,
-                'matched_topic' => $cleanTopic,
+                'matched_subject' => null,
+                'matched_chapter' => null,
+                'matched_topic' => null,
                 'confidence_score' => 70.0,
                 'tutor_name' => 'SYNAPSE AI',
                 'created_at' => date('Y-m-d H:i:s')
@@ -2204,20 +2804,22 @@ try {
         exit();
     }
 
-    // Unclear query or out-of-scope fallback
-    $unclearReply = "I don't have the exact answer for that yet. Try asking a specific question in Python, SQL, AI, Aptitude, DSA, Java, OS/CN, or Android!";
+    // Warm, friendly open-domain conversational fallback (NEVER "I didn't understand" or out-of-scope errors!)
+    $openDomainReply = !empty($preferredName)
+        ? "I'm right here with you, $preferredName! Whether you want to explore concepts across Python, SQL, Modern AI, DSA, Java, or Aptitude, practice with in-chat quizzes, or simply talk through study strategies, feel free to ask. How can I help you take the next step in your prep today?"
+        : "I'm right here with you! Whether you want to explore concepts across Python, SQL, Modern AI, DSA, Java, or Aptitude, practice with in-chat quizzes, or simply talk through study strategies, feel free to ask. How can I help you take the next step in your prep today?";
 
     echo json_encode([
         'status' => 'success',
         'success' => true,
         'data' => [
             'question' => $question,
-            'paragraph1' => $unclearReply,
+            'paragraph1' => $openDomainReply,
             'paragraph2' => '',
-            'answer' => $unclearReply,
-            'matched_subject' => null,
-            'matched_chapter' => null,
-            'matched_topic' => null,
+            'answer' => $openDomainReply,
+            'matched_subject' => 'Conversational',
+            'matched_chapter' => 'Companion',
+            'matched_topic' => 'General Help',
             'confidence_score' => 100.0,
             'tutor_name' => 'SYNAPSE AI',
             'created_at' => date('Y-m-d H:i:s')

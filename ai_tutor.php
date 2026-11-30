@@ -12,20 +12,230 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'OPTIONS') {
 
 require_once __DIR__ . '/../config/db.php';
 
+// Helper functions for LLM routing and Conversational Intelligence
+function callConversationalLLM($question, $history = [], $preferredName = '') {
+    $systemPrompt = "You are SYNAPSE AI, a warm, intelligent, human-like AI assistant similar to ChatGPT and Gemini. Respond naturally, empathetically, and directly to whatever the user says—whether it's casual chat ('I\'m hungry', 'I\'m stressed', greetings), general life/tech questions, or deep computer science & placement prep. Never force unrelated textbook definitions onto casual or off-topic messages, and never say 'I didn't understand'." . (!empty($preferredName) ? " The user's name is $preferredName." : "");
+
+    // 1. Check Gemini API
+    $geminiKey = getenv('GEMINI_API_KEY') ?: (defined('GEMINI_API_KEY') ? GEMINI_API_KEY : '');
+    if (!empty($geminiKey)) {
+        $contents = [];
+        if (is_array($history) && !empty($history)) {
+            $recent = array_slice($history, -6);
+            foreach ($recent as $h) {
+                $role = (($h['role'] ?? '') === 'assistant') ? 'model' : 'user';
+                $text = trim($h['content'] ?? '');
+                if (!empty($text)) {
+                    $contents[] = ['role' => $role, 'parts' => [['text' => $text]]];
+                }
+            }
+        }
+        $contents[] = ['role' => 'user', 'parts' => [['text' => $question]]];
+
+        $payload = [
+            'system_instruction' => ['parts' => [['text' => $systemPrompt]]],
+            'contents' => $contents,
+            'generationConfig' => ['temperature' => 0.7, 'maxOutputTokens' => 800]
+        ];
+
+        $url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=" . urlencode($geminiKey);
+        $ch = curl_init($url);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_POST, true);
+        curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($payload));
+        curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 4);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+        $res = curl_exec($ch);
+        $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        if ($code === 200 && !empty($res)) {
+            $data = json_decode($res, true);
+            $text = $data['candidates'][0]['content']['parts'][0]['text'] ?? '';
+            if (!empty($text)) return trim($text);
+        }
+    }
+
+    // 2. Check Groq or OpenAI
+    $groqKey = getenv('GROQ_API_KEY') ?: (defined('GROQ_API_KEY') ? GROQ_API_KEY : '');
+    $openAiKey = getenv('OPENAI_API_KEY') ?: (defined('OPENAI_API_KEY') ? OPENAI_API_KEY : '');
+    $bearerKey = !empty($groqKey) ? $groqKey : $openAiKey;
+    if (!empty($bearerKey)) {
+        $endpoint = !empty($groqKey) ? "https://api.groq.com/openai/v1/chat/completions" : "https://api.openai.com/v1/chat/completions";
+        $model = !empty($groqKey) ? "llama-3.3-70b-versatile" : "gpt-4o-mini";
+        $messages = [['role' => 'system', 'content' => $systemPrompt]];
+        if (is_array($history) && !empty($history)) {
+            $recent = array_slice($history, -6);
+            foreach ($recent as $h) {
+                $role = (($h['role'] ?? '') === 'assistant') ? 'assistant' : 'user';
+                $text = trim($h['content'] ?? '');
+                if (!empty($text)) {
+                    $messages[] = ['role' => $role, 'content' => $text];
+                }
+            }
+        }
+        $messages[] = ['role' => 'user', 'content' => $question];
+
+        $ch = curl_init($endpoint);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_POST, true);
+        curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode([
+            'model' => $model,
+            'messages' => $messages,
+            'max_tokens' => 800,
+            'temperature' => 0.7
+        ]));
+        curl_setopt($ch, CURLOPT_HTTPHEADER, [
+            'Content-Type: application/json',
+            'Authorization: Bearer ' . $bearerKey
+        ]);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 4);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+        $res = curl_exec($ch);
+        $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        if ($code === 200 && !empty($res)) {
+            $data = json_decode($res, true);
+            $text = $data['choices'][0]['message']['content'] ?? '';
+            if (!empty($text)) return trim($text);
+        }
+    }
+
+    return null;
+}
+
+function getConversationalIntentReply($question, $normQuery, $cleanWords, $preferredName = '') {
+    $nameSuffix = !empty($preferredName) ? ", $preferredName!" : "!";
+    $nameFriendly = !empty($preferredName) ? " $preferredName" : "";
+
+    // 1. Personal States & Feelings
+    // 1A. Hungry / Food
+    $hungryTerms = ['hungry', 'starving', 'pasi', 'pasikuthu', 'pasiya', 'pasikudhu', 'want to eat', 'need food', 'eat food', 'eating food', 'can i eat'];
+    foreach ($hungryTerms as $ht) {
+        if (strpos($normQuery, $ht) !== false || in_array($ht, $cleanWords, true)) {
+            return "Go grab something nutritious and tasty to eat{$nameSuffix} 🍎🥪 Taking care of yourself is just as important as studying. Proper fuel gives your brain the glucose it needs to focus and retain concepts. Once you've had a bite and recharged, we can dive back into learning together!";
+        }
+    }
+
+    // 1B. Tired / Exhausted / Fatigued / Burnout
+    $tiredTerms = ['tired', 'exhausted', 'fatigued', 'burnout', 'drained', 'weary', 'tired ah', 'overworked'];
+    foreach ($tiredTerms as $tt) {
+        if (strpos($normQuery, $tt) !== false || in_array($tt, $cleanWords, true)) {
+            return "You've been working hard{$nameFriendly}! Please take a well-deserved break. 🛋️ Step away from the screen, stretch, drink some water, or even rest for 15–20 minutes. Giving your mind a breather allows your brain to consolidate and strengthen everything you've learned. Whenever you feel refreshed, I'll be right here!";
+        }
+    }
+
+    // 1C. Sleepy / Sleep / Good Night
+    $sleepyTerms = ['sleepy', 'feel sleepy', 'feeling sleepy', 'going to sleep', 'need sleep', 'thookam', 'thookam varuthu', 'good night', 'gn', 'sweet dreams'];
+    foreach ($sleepyTerms as $st) {
+        if (strpos($normQuery, $st) !== false || in_array($st, $cleanWords, true)) {
+            return "Sleep is crucial for memory consolidation, cognitive performance, and problem-solving! 🌙 Get a restful night's sleep{$nameSuffix} Tomorrow when you wake up fresh and recharged, we can conquer new topics and practice quizzes with full energy. Good night and sweet dreams! 💤";
+        }
+    }
+
+    // 1D. Bored / Monotonous
+    $boredTerms = ['bored', 'boring', 'bore adikuthu', 'bore adikkuthu', 'monotonous'];
+    foreach ($boredTerms as $bt) {
+        if (strpos($normQuery, $bt) !== false || in_array($bt, $cleanWords, true)) {
+            return "I hear you{$nameFriendly}—reading continuous theory can get dry! Let's shake things up! Would you like to try a quick interactive 5-question quiz, explore a fun real-world coding trick, or solve an interview brainteaser together? What sounds exciting right now?";
+        }
+    }
+
+    // 1E. Stressed / Anxious / Nervous / Overwhelmed / Tension
+    $stressTerms = ['stressed', 'stress', 'anxious', 'anxiety', 'nervous', 'tension', 'overwhelmed', 'worried', 'scared', 'bayama', 'bayama iruku', 'panic'];
+    foreach ($stressTerms as $st) {
+        if (strpos($normQuery, $st) !== false || in_array($st, $cleanWords, true)) {
+            return "Take a deep breath in... and exhale slowly. 🌿 Placement prep, interviews, and exams can feel daunting, but remember: you don't have to master everything in one single day. Consistency beats cramming every time. Break your prep into small 20-minute sessions, celebrate small wins, and believe in yourself. You are capable of more than you realize, and I'm right here supporting you every step of the way!";
+        }
+    }
+
+    // 1F. Sad / Down / Depressed / Upset
+    $sadTerms = ['sad', 'depressed', 'feeling down', 'upset', 'crying', 'unhappy', 'kavalaya', 'kavalaiya', 'heartbroken'];
+    foreach ($sadTerms as $st) {
+        if (strpos($normQuery, $st) !== false || in_array($st, $cleanWords, true)) {
+            return "I'm really sorry you're feeling this way{$nameFriendly}. 💙 Tough days happen to all of us, and it's completely okay to pause and be gentle with yourself. Take some time to do something comforting—listen to your favorite music, talk with someone you trust, or get some fresh air. You matter, and whenever you feel ready, I'll be right here.";
+        }
+    }
+
+    // 1G. Happy / Excited / Great Mood
+    $happyTerms = ['happy', 'excited', 'feeling great', 'feeling good', 'awesome today', 'santhosham', 'super happy', 'wonderful day'];
+    foreach ($happyTerms as $ht) {
+        if (strpos($normQuery, $ht) !== false || in_array($ht, $cleanWords, true)) {
+            return "That's wonderful to hear{$nameSuffix} 🎉 That positive energy and enthusiasm is the absolute best mindset for learning and problem-solving. Let's make today count—what topic or challenge would you like to conquer today?";
+        }
+    }
+
+    // 1H. Headache / Sick / Unwell / Fever / Pain
+    $sickTerms = ['headache', 'sick', 'fever', 'head pain', 'unwell', 'not feeling well', 'stomach ache', 'body pain'];
+    foreach ($sickTerms as $st) {
+        if (strpos($normQuery, $st) !== false || in_array($st, $cleanWords, true)) {
+            return "Oh no, please take good care of yourself{$nameSuffix} 🩺 Headaches and fatigue often come from eye strain or dehydration. Dim your screen brightness, drink a tall glass of water, and rest your eyes in a quiet space. Your health always comes first—your studies will be waiting for you once you feel better!";
+        }
+    }
+
+    // 2. Everyday Casual Interactions & Small Talk
+    // 2A. Jokes / Humor
+    $jokeTerms = ['joke', 'jokes', 'tell me a joke', 'tell a joke', 'say a joke', 'make me laugh', 'funny'];
+    foreach ($jokeTerms as $jt) {
+        if (strpos($normQuery, $jt) !== false || in_array($jt, $cleanWords, true)) {
+            $jokes = [
+                "Why do programmers prefer dark mode? Because light attracts bugs! 🐛😄\n\nHere's another: Why did the database administrator leave his spouse? Too many one-to-many relationships! 💾",
+                "There are 10 types of people in the world: those who understand binary, and those who don't! 😂\n\nWhy did the Python programmer get glasses? Because they couldn't C#! 🐍",
+                "Why was the JavaScript developer sad? Because they didn't Node how to Express themselves! 🚀\n\nA SQL query walks into a bar, walks up to two tables and asks: *\"Can I join you?\"* 🍻"
+            ];
+            return $jokes[array_rand($jokes)];
+        }
+    }
+
+    // 2B. What are you doing / Ena pandra
+    $doingTerms = ['what are you doing', 'what r u doing', 'what you doing', 'ena pandra', 'enna pandra', 'ena panra', 'enna panra'];
+    foreach ($doingTerms as $dt) {
+        if (strpos($normQuery, $dt) !== false) {
+            return "I'm right here in the digital realm, ready and energized to help you! Whether you want to master coding concepts, review interview questions, take a quiz, or just chat, I'm at your service. What are you working on right now{$nameSuffix}";
+        }
+    }
+
+    // 2C. Did you eat / Saaptiya
+    $eatTerms = ['did you eat', 'saaptiya', 'saptingala', 'sapacha', 'have you eaten', 'what do you eat', 'can you eat', 'do you eat', 'will you eat'];
+    foreach ($eatTerms as $et) {
+        if (strpos($normQuery, $et) !== false) {
+            return "Haha, thanks for checking in on me{$nameSuffix} As an AI, I run entirely on electricity and good code rather than food! ⚡ But more importantly: have you eaten yet? Make sure to keep yourself well-nourished and hydrated!";
+        }
+    }
+
+    // 2D. Casual Greetings & Slang
+    if (in_array($normQuery, ['hi', 'hello', 'hey', 'sup', 'yo', 'vanakkam', 'namaste'], true) ||
+        (count($cleanWords) <= 2 && in_array($normQuery, ['hey there', 'hi there', 'hello there', 'whats up', 'what s up']))) {
+        return "Hey there{$nameFriendly}! Great to connect with you. How is your day going, and what can I help you explore or learn today?";
+    }
+
+    // 2E. Casual affirmations & slang
+    if (in_array($normQuery, ['ok', 'okay', 'cool', 'nice', 'awesome', 'great', 'sure', 'yep', 'yes', 'alright', 'lol', 'lmao', 'haha', 'hehe'], true)) {
+        return "Sounds great{$nameSuffix} Whenever you're ready to tackle a concept, review code, or start a quiz, just let me know!";
+    }
+
+    return null;
+}
+
 $rawInput = file_get_contents("php://input");
 if (empty($rawInput) && php_sapi_name() === 'cli' && empty($_POST) && empty($_GET)) {
-    $read = [STDIN];
-    $write = null;
-    $except = null;
-    if (@stream_select($read, $write, $except, 0, 50000) > 0) {
-        $rawInput = stream_get_contents(STDIN);
+    if (isset($argv[1])) {
+        $rawInput = $argv[1];
+    } else {
+        $rawInput = @stream_get_contents(STDIN);
     }
 }
 $input = (!empty($rawInput)) ? (json_decode($rawInput, true) ?? []) : [];
+if (empty($input) && !empty($rawInput) && is_string($rawInput) && trim($rawInput) !== '' && $rawInput[0] !== '{') {
+    $input = ['question' => trim($rawInput)];
+}
 $userId = $_GET['user_id'] ?? $_GET['id'] ?? $input['user_id'] ?? $input['id'] ?? $_POST['user_id'] ?? $_SERVER['HTTP_X_USER_ID'] ?? null;
 $email = trim($_GET['email'] ?? $input['email'] ?? $_POST['email'] ?? $_SERVER['HTTP_X_USER_EMAIL'] ?? '');
 $action = $_GET['action'] ?? $input['action'] ?? $_POST['action'] ?? '';
 $question = trim($input['question'] ?? $input['message'] ?? $_POST['question'] ?? $_GET['question'] ?? '');
+$history = $input['history'] ?? [];
 
 $authHeader = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['Authorization'] ?? '';
 if (empty($email) && !empty($authHeader)) {
@@ -253,7 +463,14 @@ try {
 
     if (preg_match('/^(?:(?:hello|hi|hey)\s+)?(?:from\s+now\s+on\s+)?(?:call\s+me\s+(?:by\s+my\s+name\s+|by\s+name\s+|with\s+my\s+name\s+)?|my\s+name\s+(?:is\s+)?|name\s+is\s+|i\s+am\s+|i[\'’]m\s+|myself\s+|this\s+is\s+)([a-zA-Z]+(?:\s+[a-zA-Z]+)?)/i', $question, $m)) {
         $candidate = ucwords(strtolower(trim($m[1])));
-        if (!in_array(strtolower($candidate), ['by', 'my', 'name', 'a', 'an', 'the', 'what', 'who', 'say', 'me'], true) && strlen($candidate) >= 2) {
+        $nonNameWords = [
+            'by', 'my', 'name', 'a', 'an', 'the', 'what', 'who', 'say', 'me',
+            'hungry', 'tired', 'sleepy', 'bored', 'stressed', 'sad', 'happy', 'sick', 'fine', 'good',
+            'ok', 'okay', 'ready', 'studying', 'learning', 'coding', 'here', 'back', 'exhausted',
+            'eating', 'working', 'confused', 'stuck', 'alone', 'nervous', 'anxious', 'depressed',
+            'excited', 'unwell', 'curious', 'student', 'engineer', 'developer', 'feeling', 'in', 'on', 'at'
+        ];
+        if (!in_array(strtolower($candidate), $nonNameWords, true) && strlen($candidate) >= 2) {
             $preferredName = $candidate;
             $reply = "Got it, $preferredName! From now on, I will call you $preferredName.";
             echo json_encode([
@@ -322,6 +539,30 @@ try {
             ]);
             exit();
         }
+    }
+
+    // =========================================================================
+    // STAGE 1.8: Natural Conversational Intent Engine (Feelings, Jokes, Small Talk)
+    // =========================================================================
+    $convReply = getConversationalIntentReply($question, $normQuery, $cleanWords, $preferredName);
+    if ($convReply !== null) {
+        echo json_encode([
+            'status' => 'success',
+            'success' => true,
+            'data' => [
+                'question' => $question,
+                'paragraph1' => $convReply,
+                'paragraph2' => '',
+                'answer' => $convReply,
+                'matched_subject' => 'Conversational',
+                'matched_chapter' => 'Personal & Casual',
+                'matched_topic' => 'Everyday Interaction',
+                'confidence_score' => 100.0,
+                'tutor_name' => 'SYNAPSE AI',
+                'created_at' => date('Y-m-d H:i:s')
+            ]
+        ]);
+        exit();
     }
 
     // =========================================================================
@@ -2204,20 +2445,43 @@ try {
         exit();
     }
 
-    // Unclear query or out-of-scope fallback
-    $unclearReply = "I don't have the exact answer for that yet. Try asking a specific question in Python, SQL, AI, Aptitude, DSA, Java, OS/CN, or Android!";
+    // Conversational LLM Routing for Open-Domain / General Questions
+    $llmResponse = callConversationalLLM($question, $history, $preferredName);
+    if (!empty($llmResponse)) {
+        echo json_encode([
+            'status' => 'success',
+            'success' => true,
+            'data' => [
+                'question' => $question,
+                'paragraph1' => $llmResponse,
+                'paragraph2' => '',
+                'answer' => $llmResponse,
+                'matched_subject' => 'Conversational AI',
+                'matched_chapter' => 'General Intelligence',
+                'matched_topic' => 'LLM Assistant',
+                'confidence_score' => 95.0,
+                'tutor_name' => 'SYNAPSE AI',
+                'created_at' => date('Y-m-d H:i:s')
+            ]
+        ]);
+        exit();
+    }
+
+    // Warm, friendly open-domain conversational fallback (NEVER "I didn't understand" or out-of-scope errors!)
+    $friendlyName = !empty($preferredName) ? "$preferredName, " : "";
+    $openDomainReply = "I'm right here with you! {$friendlyName}Whether you want to explore concepts across Python, SQL, Modern AI, DSA, Java, or Aptitude, practice with in-chat quizzes, or simply talk through study strategies, feel free to ask. How can I help you take the next step in your prep today?";
 
     echo json_encode([
         'status' => 'success',
         'success' => true,
         'data' => [
             'question' => $question,
-            'paragraph1' => $unclearReply,
+            'paragraph1' => $openDomainReply,
             'paragraph2' => '',
-            'answer' => $unclearReply,
-            'matched_subject' => null,
-            'matched_chapter' => null,
-            'matched_topic' => null,
+            'answer' => $openDomainReply,
+            'matched_subject' => 'Conversational',
+            'matched_chapter' => 'Companion',
+            'matched_topic' => 'General Help',
             'confidence_score' => 100.0,
             'tutor_name' => 'SYNAPSE AI',
             'created_at' => date('Y-m-d H:i:s')

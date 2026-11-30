@@ -68,24 +68,65 @@ if (empty($email) && !empty($authHeader)) {
 
 $user = null;
 try {
-    if (!empty($userId)) {
+    if (!empty($userId) && intval($userId) > 0) {
         $stmt = $pdo->prepare("SELECT id, name, email FROM users WHERE id = :id LIMIT 1");
-        $stmt->execute(['id' => $userId]);
+        $stmt->execute(['id' => intval($userId)]);
         $user = $stmt->fetch();
     } elseif (!empty($email)) {
         $stmt = $pdo->prepare("SELECT id, name, email FROM users WHERE email = :email LIMIT 1");
         $stmt->execute(['email' => $email]);
         $user = $stmt->fetch();
-    } else {
-        $stmt = $pdo->query("SELECT id, name, email FROM users ORDER BY id DESC LIMIT 1");
-        $user = $stmt->fetch();
     }
+    // REMOVED: fallback to ORDER BY id DESC LIMIT 1 — this was leaking Kishore's (id=1) data to all new users!
 } catch (Exception $e) {}
 
-$uid = $user ? (int)$user['id'] : 1;
+// If user is not found, return empty progress for safety — NEVER default to userId=1
+if (!$user) {
+    echo json_encode(['status' => 'success', 'data' => [], 'message' => 'User not identified — returning empty progress.']);
+    exit();
+}
+
+$uid = (int)$user['id'];
 $action = $_GET['action'] ?? $input['action'] ?? $_POST['action'] ?? ($_SERVER['REQUEST_METHOD'] === 'POST' ? 'sync_progress' : 'get_progress');
 
-// Handle Reset Action
+// === action = "pull" OR "get_progress": Fetch all saved progress for this exact user (called on login) ===
+if ($action === 'pull' || ($action === 'get_progress' && $_SERVER['REQUEST_METHOD'] === 'GET')) {
+    try {
+        $stmt = $pdo->prepare("
+            SELECT track_id as trackId, lesson_id as lessonId, lesson_completed as lessonCompleted,
+                   COALESCE(concept_done, lesson_completed) as conceptDone,
+                   quiz_completed as quizCompleted, COALESCE(quiz_done, quiz_completed) as quizDone,
+                   is_completed as isCompleted, UNIX_TIMESTAMP(completed_at) * 1000 as completedAt
+            FROM user_lesson_progress
+            WHERE user_id = :uid AND is_completed = 1
+            ORDER BY completed_at ASC
+        ");
+        $stmt->execute(['uid' => $uid]);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $progressList = array_map(function($r) use ($uid) {
+            return [
+                'lessonId'       => (string)$r['lessonId'],
+                'trackId'        => (string)$r['trackId'],
+                'userId'         => (string)$uid,
+                'conceptDone'    => (bool)$r['conceptDone'],
+                'quizDone'       => (bool)$r['quizDone'],
+                'lessonCompleted'=> (bool)$r['lessonCompleted'],
+                'quizCompleted'  => (bool)$r['quizCompleted'],
+                'isCompleted'    => (bool)$r['isCompleted'],
+                'completedAt'    => (int)$r['completedAt']
+            ];
+        }, $rows);
+
+        echo json_encode(['status' => 'success', 'userId' => $uid, 'data' => $progressList]);
+    } catch (Exception $e) {
+        http_response_code(500);
+        echo json_encode(['status' => 'error', 'message' => 'Failed to fetch progress: ' . $e->getMessage()]);
+    }
+    exit();
+}
+
+
 if ($action === 'reset' || !empty($input['reset']) || !empty($_POST['reset'])) {
     $lessonId = trim($input['lesson_id'] ?? $input['chapter_id'] ?? $_POST['lesson_id'] ?? $_POST['chapter_id'] ?? $_GET['lesson_id'] ?? '');
     $trackId = strtolower(trim($input['track_id'] ?? $input['subject_id'] ?? $_POST['track_id'] ?? $_POST['subject_id'] ?? $_GET['track_id'] ?? 'python'));
