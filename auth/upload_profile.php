@@ -12,6 +12,7 @@ if ($_SERVER["REQUEST_METHOD"] === "OPTIONS") {
 
 $dbPath = file_exists(__DIR__ . '/config/db.php') ? __DIR__ . '/config/db.php' : __DIR__ . '/../config/db.php';
 require_once $dbPath;
+require_once __DIR__ . '/profile_stats_helper.php';
 
 if ($_SERVER["REQUEST_METHOD"] !== "POST") {
     http_response_code(405);
@@ -27,8 +28,10 @@ function buildPhotoUrl($photoPath) {
     if (empty($photoPath)) return null;
     if (preg_match('/^https?:\/\//i', $photoPath)) return $photoPath;
     if (str_starts_with($photoPath, 'data:image')) return $photoPath;
-    $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? "https://" : "http://";
-    $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
+    $forwardedProto = strtolower($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '');
+    $isHttps = ($forwardedProto === 'https') || (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off');
+    $protocol = $isHttps ? "https://" : "http://";
+    $host = $_SERVER['HTTP_X_FORWARDED_HOST'] ?? $_SERVER['HTTP_HOST'] ?? 'localhost';
     return $protocol . $host . "/Synapse_backend/" . ltrim($photoPath, '/');
 }
 
@@ -41,6 +44,7 @@ function formatUserResponse($user, $pdo) {
 
     $avatarUrl = buildPhotoUrl($user['avatar_url'] ?? null);
     $rawPath = $user['avatar_url'] ?? null;
+    $stats = synapse_compute_user_profile_stats($pdo, (int)$user['id']);
 
     return [
         'id' => (int)$user['id'],
@@ -57,11 +61,30 @@ function formatUserResponse($user, $pdo) {
         'avatar_url' => $avatarUrl,
         'profile_photo' => $rawPath ?: $avatarUrl,
         'photo_url' => $avatarUrl,
-        'achievements_count' => "5 milestones",
-        'user_streak' => '3 Day Streak 🔥',
+        'achievements_count' => $stats['achievements_count'],
+        'user_streak' => $stats['user_streak'],
+        'quiz_count' => $stats['quiz_count'],
+        'notes_count' => $stats['notes_count'],
         'created_at' => $user['created_at'] ?? null
     ];
 }
+
+// Ensure profile_image column exists on users table and user_profiles table exists
+try { $pdo->exec("ALTER TABLE users ADD COLUMN profile_image VARCHAR(255) NULL"); } catch (Exception $e) {}
+try {
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS user_profiles (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            user_id INT NOT NULL UNIQUE,
+            selected_interests TEXT NULL,
+            avatar_url VARCHAR(255) NULL,
+            course VARCHAR(255) NULL,
+            study_goal VARCHAR(100) NULL,
+            bio TEXT NULL,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ");
+} catch (Exception $e) {}
 
 try {
     // 1. Identify User

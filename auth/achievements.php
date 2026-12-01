@@ -139,7 +139,8 @@ try {
         'user_id' => $uid,
         'email' => $user['email'],
         'name' => $user['name'],
-        'total_badges' => count($badges),
+        'total_badges' => $unlockedCount,
+        'available_badges' => count($badges),
         'unlocked_count' => $unlockedCount,
         'badges_count_text' => "$unlockedCount badges",
         'achievements' => array_map(function($a) {

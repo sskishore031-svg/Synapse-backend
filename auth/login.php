@@ -104,14 +104,31 @@ try {
         'ip_update' => $ipAddress
     ]);
 
+    // 4. Fetch per-user saved study goal & streak if present
+    $savedStreakDays = 0;
+    $savedStudyGoal = '25 min / day';
+    try {
+        $stStmt = $pdo->prepare("SELECT streak_days, study_goal FROM user_learning_stats WHERE user_id = :uid LIMIT 1");
+        $stStmt->execute(['uid' => $user['id']]);
+        $stRow = $stStmt->fetch();
+        if ($stRow) {
+            $savedStreakDays = (int)($stRow['streak_days'] ?? 0);
+            if (!empty($stRow['study_goal'])) {
+                $savedStudyGoal = $stRow['study_goal'];
+            }
+        }
+    } catch (Exception $e) {}
+
     http_response_code(200);
     echo json_encode([
         'status' => 'success',
         'success' => true,
         'message' => 'Login successful!',
         'token' => $authToken,
+        'user_id' => (int)$user['id'],
         'user' => [
             'id' => (int)$user['id'],
+            'user_id' => (int)$user['id'],
             'name' => $user['name'],
             'email' => $user['email'],
             'phone' => !empty($user['phone']) ? $user['phone'] : '',
@@ -119,13 +136,13 @@ try {
             'preferred_language' => 'English',
             'interests' => $interests,
             'selected_interests' => $interests,
-            'study_goal' => '25 min / day',
+            'study_goal' => $savedStudyGoal,
             'notifications_enabled' => true,
             'avatar_url' => $avatarUrl,
             'profile_photo' => $rawAvatar ?: $avatarUrl,
             'profile_image' => $rawAvatar ?: $avatarUrl,
             'photo_url' => $avatarUrl,
-            'user_streak' => '1 Day Streak 🔥',
+            'user_streak' => $savedStreakDays . ' Day Streak 🔥',
             'created_at' => $user['created_at']
         ]
     ]);

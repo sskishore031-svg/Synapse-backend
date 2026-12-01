@@ -135,8 +135,10 @@ try {
         'success' => true,
         'message' => 'Account created successfully!',
         'token' => $authToken,
+        'user_id' => (int)$userId,
         'user' => [
-            'id' => $userId,
+            'id' => (int)$userId,
+            'user_id' => (int)$userId,
             'name' => $name,
             'email' => $email,
             'phone' => $phone,

@@ -13,110 +13,616 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'OPTIONS') {
 require_once __DIR__ . '/../config/db.php';
 
 // Helper functions for LLM routing and Conversational Intelligence
+function synapse_build_llm_messages($systemPrompt, $question, $history = []) {
+    $messages = [['role' => 'system', 'content' => $systemPrompt]];
+    if (is_array($history) && !empty($history)) {
+        $recent = array_slice($history, -6);
+        foreach ($recent as $h) {
+            $role = (($h['role'] ?? '') === 'assistant') ? 'assistant' : 'user';
+            $text = trim((string)($h['content'] ?? ''));
+            if ($text !== '') {
+                $messages[] = ['role' => $role, 'content' => $text];
+            }
+        }
+    }
+    $messages[] = ['role' => 'user', 'content' => $question];
+    return $messages;
+}
+
+function synapse_is_valid_llm_text($text) {
+    $t = trim((string)$text);
+    if ($t === '') return false;
+    $lower = strtolower($t);
+    if (strpos($lower, 'free limit reached') !== false ||
+        strpos($lower, 'enter.pollinations.ai') !== false ||
+        strpos($lower, '<html') !== false ||
+        strpos($lower, '<!doctype') !== false ||
+        strpos($lower, 'bad gateway') !== false) {
+        return false;
+    }
+    return true;
+}
+
 function callConversationalLLM($question, $history = [], $preferredName = '', $availableSubjects = []) {
     $subjStr = !empty($availableSubjects) && is_array($availableSubjects)
         ? implode(', ', $availableSubjects)
-        : "Python & Coding Logic, SQL & Database Management, AI & Modern Tech Concepts, Aptitude & Interview Prep, Data Structures & Algorithms, Java & OOPs Mastery, OS & Computer Networks, Android & App Architecture";
+        : "C, Python, Java, Kotlin, SQL, DSA, AI, Aptitude, plus custom subjects";
 
-    $systemPrompt = "You are SYNAPSE AI, a warm, intelligent, human-like AI assistant similar to ChatGPT and Gemini. " .
-        (!empty($preferredName) ? "The user's name is $preferredName. " : "") .
-        "Active subjects available in SYNAPSE: $subjStr.\n" .
-        "Match your response length naturally to the complexity of the user's message, just like ChatGPT and Gemini:\n" .
-        "- For casual chat, greetings, quick facts ('who created Python'), or simple definitions ('what is aptitude'), keep it short and sweet (2–3 crisp sentences, under 50 words).\n" .
-        "- For technical explanations, coding problems, algorithms, comparisons, placement interview concepts, or 'how/why' questions that genuinely need depth, provide a thorough, clear, well-structured explanation with clean code examples and key takeaways—without robotic boilerplate headers.\n" .
-        "- For questions asking what subjects exist or which courses are available, list the active subjects above.\n" .
-        "- For questions about adding custom subjects, warmly confirm that any custom subject or syllabus created in Add Subject is saved and supported with explanations, smart notes, and quizzes.\n" .
-        "- Always strictly obey explicit length overrides from the user (e.g., 'give it shortly' -> 2 lines; 'explain in detail' -> deep breakdown).\n" .
-        "- Never echo or title-case user requests as concept titles. Never force unrelated textbook definitions onto casual or off-topic messages, and never say 'I didn't understand'.";
+    $nameClause = !empty($preferredName) ? " The student's name is $preferredName." : "";
+    $systemPrompt = "You are SYNAPSE AI, a warm, sharp AI study companion and coding tutor (just like ChatGPT and Gemini). " .
+        "SYNAPSE AI helps students master CS, programming, and placement prep with Learn modules, Quizzes, Mistake Vault, 3D Notes, Focus Timer, Analytics, and PDF Reports. " .
+        "Reply to EVERYTHING naturally: NEVER use stiff textbook headers like 'Concept & Definition', 'Core Principle & Key Points', or 'Placement & Interview Tip'. " .
+        "When asked about a language or concept (e.g. 'what is python'), give: (1) a clear 2-3 sentence explanation in plain language, (2) ONE clean beginner-friendly runnable code example, and (3) ONE helpful next-step question (e.g. asking if they want to start from the basics, see another example, or take a quick quiz). " .
+        "When the user says they want to study/learn a language (e.g. 'now I want study about python', 'teach me C', 'start learning Java'), warmly welcome them and jump straight into Lesson 1 (Basics: Variables, Data Types & Print) with a short example, then ask: 'Ready for Step 2 (if/else & loops), or want to try a quick practice question first?' " .
+        "If they say 'don't talk to me', 'pesadha', 'i am stressed', or 'i'm sad', respond with genuine warmth and empathy. " .
+        "Mirror the user's language (Tanglish or English). Verify math step-by-step using Unicode symbols (×, ÷, =, ², √), never LaTeX delimiters." .
+        $nameClause . " Active subjects: $subjStr.";
 
-    // 1. Check Gemini API
-    $geminiKey = getenv('GEMINI_API_KEY') ?: (defined('GEMINI_API_KEY') ? GEMINI_API_KEY : '');
-    if (!empty($geminiKey)) {
-        $contents = [];
-        if (is_array($history) && !empty($history)) {
-            $recent = array_slice($history, -6);
-            foreach ($recent as $h) {
-                $role = (($h['role'] ?? '') === 'assistant') ? 'model' : 'user';
-                $text = trim($h['content'] ?? '');
-                if (!empty($text)) {
-                    $contents[] = ['role' => $role, 'parts' => [['text' => $text]]];
-                }
-            }
+    $messages = synapse_build_llm_messages($systemPrompt, $question, $history);
+
+    // Primary: POST https://text.pollinations.ai/openai
+    $ch = curl_init('https://text.pollinations.ai/openai');
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_POST, true);
+    curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode([
+        'model' => 'openai',
+        'messages' => $messages,
+        'max_tokens' => 300,
+        'private' => true
+    ]));
+    curl_setopt($ch, CURLOPT_HTTPHEADER, [
+        'Content-Type: application/json',
+        'Accept: application/json'
+    ]);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 3);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 5);
+    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+    $res = curl_exec($ch);
+    $err = curl_error($ch);
+    $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    if ($code >= 200 && $code < 300 && !empty($res)) {
+        $data = json_decode($res, true);
+        $text = is_array($data)
+            ? ($data['choices'][0]['message']['content'] ?? ($data['content'] ?? ''))
+            : $res;
+        if (synapse_is_valid_llm_text($text)) {
+            return synapse_sanitize_math_text(trim((string)$text));
         }
-        $contents[] = ['role' => 'user', 'parts' => [['text' => $question]]];
-
-        $payload = [
-            'system_instruction' => ['parts' => [['text' => $systemPrompt]]],
-            'contents' => $contents,
-            'generationConfig' => ['temperature' => 0.7, 'maxOutputTokens' => 800]
-        ];
-
-        $url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=" . urlencode($geminiKey);
-        $ch = curl_init($url);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_POST, true);
-        curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($payload));
-        curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
-        curl_setopt($ch, CURLOPT_TIMEOUT, 4);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-        $res = curl_exec($ch);
-        $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
-
-        if ($code === 200 && !empty($res)) {
-            $data = json_decode($res, true);
-            $text = $data['candidates'][0]['content']['parts'][0]['text'] ?? '';
-            if (!empty($text)) return trim($text);
-        }
+        error_log("SYNAPSE ai_tutor.php Primary /openai invalid content: " . substr((string)$res, 0, 160));
+    } else {
+        error_log("SYNAPSE ai_tutor.php Primary /openai failed: HTTP=$code err=$err");
     }
 
-    // 2. Check Groq or OpenAI
-    $groqKey = getenv('GROQ_API_KEY') ?: (defined('GROQ_API_KEY') ? GROQ_API_KEY : '');
-    $openAiKey = getenv('OPENAI_API_KEY') ?: (defined('OPENAI_API_KEY') ? OPENAI_API_KEY : '');
-    $bearerKey = !empty($groqKey) ? $groqKey : $openAiKey;
-    if (!empty($bearerKey)) {
-        $endpoint = !empty($groqKey) ? "https://api.groq.com/openai/v1/chat/completions" : "https://api.openai.com/v1/chat/completions";
-        $model = !empty($groqKey) ? "llama-3.3-70b-versatile" : "gpt-4o-mini";
-        $messages = [['role' => 'system', 'content' => $systemPrompt]];
-        if (is_array($history) && !empty($history)) {
-            $recent = array_slice($history, -6);
-            foreach ($recent as $h) {
-                $role = (($h['role'] ?? '') === 'assistant') ? 'assistant' : 'user';
-                $text = trim($h['content'] ?? '');
-                if (!empty($text)) {
-                    $messages[] = ['role' => $role, 'content' => $text];
-                }
-            }
+    // Backup 1: GET https://text.pollinations.ai/<encodedPrompt>?system=<encodedSystem>
+    $histLines = [];
+    if (is_array($history) && !empty($history)) {
+        foreach (array_slice($history, -6) as $h) {
+            $roleLabel = (($h['role'] ?? '') === 'assistant') ? 'Assistant' : 'User';
+            $txt = trim((string)($h['content'] ?? ''));
+            if ($txt !== '') $histLines[] = "$roleLabel: $txt";
         }
-        $messages[] = ['role' => 'user', 'content' => $question];
+    }
+    $histLines[] = "User: $question";
+    $promptStr = implode("\n", $histLines);
+    $getUrl = 'https://text.pollinations.ai/' . rawurlencode($promptStr) . '?system=' . rawurlencode($systemPrompt) . '&private=true';
 
-        $ch = curl_init($endpoint);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_POST, true);
-        curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode([
-            'model' => $model,
-            'messages' => $messages,
-            'max_tokens' => 800,
-            'temperature' => 0.7
-        ]));
-        curl_setopt($ch, CURLOPT_HTTPHEADER, [
-            'Content-Type: application/json',
-            'Authorization: Bearer ' . $bearerKey
-        ]);
-        curl_setopt($ch, CURLOPT_TIMEOUT, 4);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-        $res = curl_exec($ch);
-        $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
+    $ch2 = curl_init($getUrl);
+    curl_setopt($ch2, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch2, CURLOPT_CONNECTTIMEOUT, 3);
+    curl_setopt($ch2, CURLOPT_TIMEOUT, 5);
+    curl_setopt($ch2, CURLOPT_SSL_VERIFYPEER, false);
+    $res2 = curl_exec($ch2);
+    $err2 = curl_error($ch2);
+    $code2 = curl_getinfo($ch2, CURLINFO_HTTP_CODE);
+    curl_close($ch2);
 
-        if ($code === 200 && !empty($res)) {
-            $data = json_decode($res, true);
-            $text = $data['choices'][0]['message']['content'] ?? '';
-            if (!empty($text)) return trim($text);
+    if ($code2 >= 200 && $code2 < 300 && synapse_is_valid_llm_text($res2)) {
+        return synapse_sanitize_math_text(trim((string)$res2));
+    }
+    error_log("SYNAPSE ai_tutor.php Backup1 GET failed: HTTP=$code2 err=$err2");
+
+    // Backup 2: POST https://api.a4f.co/v1/chat/completions (zero-key OpenAI-compatible mirror)
+    $ch3 = curl_init('https://api.a4f.co/v1/chat/completions');
+    curl_setopt($ch3, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch3, CURLOPT_POST, true);
+    curl_setopt($ch3, CURLOPT_POSTFIELDS, json_encode([
+        'model' => 'gpt-4o-mini',
+        'messages' => $messages,
+        'max_tokens' => 300
+    ]));
+    curl_setopt($ch3, CURLOPT_HTTPHEADER, [
+        'Content-Type: application/json',
+        'Accept: application/json'
+    ]);
+    curl_setopt($ch3, CURLOPT_CONNECTTIMEOUT, 3);
+    curl_setopt($ch3, CURLOPT_TIMEOUT, 5);
+    curl_setopt($ch3, CURLOPT_SSL_VERIFYPEER, false);
+    $res3 = curl_exec($ch3);
+    $err3 = curl_error($ch3);
+    $code3 = curl_getinfo($ch3, CURLINFO_HTTP_CODE);
+    curl_close($ch3);
+
+    if ($code3 >= 200 && $code3 < 300 && !empty($res3)) {
+        $data3 = json_decode($res3, true);
+        $text3 = is_array($data3) ? ($data3['choices'][0]['message']['content'] ?? '') : '';
+        if (synapse_is_valid_llm_text($text3)) {
+            return synapse_sanitize_math_text(trim((string)$text3));
         }
+    } else {
+        error_log("SYNAPSE ai_tutor.php Backup2 a4f failed: HTTP=$code3 err=$err3");
     }
 
     return null;
+}
+
+function synapse_detect_history_subject($history = [], $lastTopic = '', $lastTrack = '') {
+    $combined = strtolower($lastTopic . ' ' . $lastTrack);
+    if (is_array($history) && !empty($history)) {
+        for ($i = count($history) - 1; $i >= 0; $i--) {
+            $c = trim((string)($history[$i]['content'] ?? ''));
+            if ($c !== '') {
+                $combined .= ' ' . strtolower($c);
+                if (count($history) - $i >= 4) break;
+            }
+        }
+    }
+    if (preg_match('/\bc\s+programming\b|\bstdio\.h\b|\bprintf\b|\bwhat is c\b|\bc language\b/', $combined)) return 'C Programming';
+    if (strpos($combined, 'c++') !== false || strpos($combined, 'cout') !== false) return 'C++';
+    if (strpos($combined, 'python') !== false) return 'Python';
+    if (strpos($combined, 'kotlin') !== false) return 'Kotlin';
+    if (strpos($combined, 'java') !== false && strpos($combined, 'javascript') === false) return 'Java';
+    if (strpos($combined, 'javascript') !== false) return 'JavaScript';
+    if (strpos($combined, 'sql') !== false) return 'SQL';
+    if (strpos($combined, 'dsa') !== false || strpos($combined, 'data structure') !== false) return 'DSA';
+    return '';
+}
+
+function synapse_match_emotional_or_casual($normQuery, $preferredName = '') {
+    $q = trim($normQuery);
+    $name = !empty($preferredName) ? ", $preferredName" : "";
+    if (strpos($q, 'purpose of this app') !== false || strpos($q, 'purpose of the app') !== false ||
+        strpos($q, 'what is this app') !== false || strpos($q, 'about this app') !== false) {
+        return "**SYNAPSE AI** is your AI-powered placement & study companion app! It brings together interactive **Learn modules**, timed **Quizzes**, a **Mistake Vault** for weak-area revision, **3D Notes**, a **Focus Timer**, **Progress Analytics**, and **PDF Reports**—plus instant coding, CS, and math tutoring right here in chat.";
+    }
+    if (strpos($q, 'pesadha') !== false || strpos($q, 'pesathe') !== false || strpos($q, 'pesadhe') !== false) {
+        return "Seri{$name}, sorry if I disturbed you! Naan amaithiya iruken—neenga ready aana apram eppo venalum pesalam. 💙";
+    }
+    if (strpos($q, 'dont talk to me') !== false || strpos($q, 'don t talk to me') !== false ||
+        strpos($q, 'do not talk to me') !== false ||
+        strpos($q, 'leave me alone') !== false || strpos($q, 'stop talking') !== false) {
+        return "I'm really sorry if I bothered you{$name}. I'll give you space and stay quiet—just message me anytime you're ready to talk or study. 💙";
+    }
+    if ($q === 'sorry' || strpos($q, 'i am sorry') !== false || strpos($q, 'im sorry') !== false || strpos($q, 'i m sorry') !== false || strpos($q, 'my bad') !== false) {
+        return "No need to apologize at all{$name}! We're completely good—take your time, and I'm here whenever you want to continue.";
+    }
+    if (strpos($q, 'sad') !== false || strpos($q, 'feeling down') !== false || strpos($q, 'upset') !== false) {
+        return "I'm really sorry you're feeling down{$name}. 💙 It's completely okay to take a breather—be gentle with yourself, and I'm right here whenever you feel ready.";
+    }
+    if (strpos($q, 'stressed') !== false || strpos($q, 'anxious') !== false || strpos($q, 'overwhelmed') !== false) {
+        return "Take a slow, deep breath{$name}. 🌿 You don't have to figure everything out at once—one tiny step at a time is more than enough, and I'm right here with you.";
+    }
+    if (strpos($q, 'bored') !== false) {
+        return "Let's shake things up{$name}! Want a quick fun coding trick, a 3-question quiz, or an interesting concept to read?";
+    }
+    if ($q === 'good night' || $q === 'gn') {
+        return "Good night{$name}! Rest well and recharge—tomorrow's a fresh start. 🌙";
+    }
+    if ($q === 'thank you' || $q === 'thanks' || strpos($q, 'thank you') !== false) {
+        return "You're very welcome{$name}! Always happy to help anytime.";
+    }
+    return null;
+}
+
+function synapse_sanitize_math_text($text) {
+    $s = (string)$text;
+    $s = str_replace(['\\(', '\\)', '\\[', '\\]'], '', $s);
+    $s = str_replace(
+        ['\\times', '\\div', '\\approx', '\\leq', '\\le', '\\geq', '\\ge', '\\neq', '\\ne', '\\cdot', '\\pm'],
+        ['×', '÷', '≈', '≤', '≤', '≥', '≥', '≠', '≠', '·', '±'],
+        $s
+    );
+    $s = preg_replace('/\\\\sqrt\{([^}]+)\}/', '√($1)', $s);
+    return trim($s);
+}
+
+function synapse_eval_arithmetic_expr($expr) {
+    $expr = trim((string)$expr);
+    if ($expr === '' || !preg_match('/^[0-9+\-*\/%.()\s]+$/', $expr)) return null;
+    $pos = 0;
+    $len = strlen($expr);
+    $skip = function() use ($expr, &$pos, $len) {
+        while ($pos < $len && $expr[$pos] === ' ') $pos++;
+    };
+    $parseExpr = null;
+    $parseTerm = null;
+    $parseFactor = null;
+    $parseFactor = function() use ($expr, &$pos, $len, $skip, &$parseExpr, &$parseFactor) {
+        $skip();
+        if ($pos < $len && $expr[$pos] === '+') { $pos++; return $parseFactor(); }
+        if ($pos < $len && $expr[$pos] === '-') { $pos++; return -$parseFactor(); }
+        if ($pos < $len && $expr[$pos] === '(') {
+            $pos++;
+            $val = $parseExpr();
+            $skip();
+            if ($pos >= $len || $expr[$pos] !== ')') throw new RuntimeException('Paren');
+            $pos++;
+            return $val;
+        }
+        $start = $pos;
+        while ($pos < $len && (ctype_digit($expr[$pos]) || $expr[$pos] === '.')) $pos++;
+        if ($start === $pos) throw new RuntimeException('Num');
+        return floatval(substr($expr, $start, $pos - $start));
+    };
+    $parseTerm = function() use ($expr, &$pos, $len, $skip, &$parseFactor) {
+        $val = $parseFactor();
+        while (true) {
+            $skip();
+            if ($pos < $len && $expr[$pos] === '*') { $pos++; $val *= $parseFactor(); }
+            elseif ($pos < $len && $expr[$pos] === '/') {
+                $pos++;
+                $d = $parseFactor();
+                if ($d == 0.0) throw new RuntimeException('Div0');
+                $val /= $d;
+            } elseif ($pos < $len && $expr[$pos] === '%') {
+                $pos++;
+                $d = $parseFactor();
+                if ($d == 0.0) throw new RuntimeException('Mod0');
+                $val = fmod($val, $d);
+            } else {
+                return $val;
+            }
+        }
+    };
+    $parseExpr = function() use ($expr, &$pos, $len, $skip, &$parseTerm) {
+        $val = $parseTerm();
+        while (true) {
+            $skip();
+            if ($pos < $len && $expr[$pos] === '+') { $pos++; $val += $parseTerm(); }
+            elseif ($pos < $len && $expr[$pos] === '-') { $pos++; $val -= $parseTerm(); }
+            else { return $val; }
+        }
+    };
+    try {
+        $res = $parseExpr();
+        $skip();
+        if ($pos !== $len || is_nan($res) || is_infinite($res)) return null;
+        return $res;
+    } catch (Throwable $e) {
+        return null;
+    }
+}
+
+function synapse_fmt_num($n) {
+    $r = round($n);
+    if (abs($n - $r) < 1e-9) return (string)intval($r);
+    return rtrim(rtrim(sprintf('%.4f', $n), '0'), '.');
+}
+
+function synapse_evaluate_math_query($question) {
+    $trimmed = trim((string)$question);
+    $lower = strtolower($trimmed);
+    if ($trimmed === '' || strpos($lower, 'scored') !== false || strpos($lower, 'in quiz') !== false || strpos($lower, 'c++') !== false) {
+        return null;
+    }
+    if (preg_match('/^\s*([+-]?\d+(?:\.\d+)?)\s*%\s*of\s*([+-]?\d+(?:\.\d+)?)(?:\s*=\s*([+-]?\d+(?:\.\d+)?))?\s*\??\s*$/i', $trimmed, $m)) {
+        $pct = floatval($m[1]);
+        $base = floatval($m[2]);
+        $actual = ($pct / 100.0) * $base;
+        $aStr = synapse_fmt_num($actual);
+        $step = "**Step-by-step calculation:**\n`(" . synapse_fmt_num($pct) . " / 100) × " . synapse_fmt_num($base) . " = $aStr`";
+        if (!empty($m[3])) {
+            $prop = floatval($m[3]);
+            $pStr = synapse_fmt_num($prop);
+            $ok = abs($actual - $prop) < 1e-6;
+            $verdict = $ok ? "Your proposed value **$pStr** is **correct**!" : "Your proposed value **$pStr** is **incorrect** (the exact answer is **$aStr**, not $pStr).";
+            return "$step\n\n$verdict";
+        }
+        return "$step\n\n**Answer:** **$aStr**";
+    }
+    $cleaned = rtrim($trimmed, "?! \t");
+    $cleaned = str_replace(['×', '÷'], ['*', '/'], $cleaned);
+    $cleaned = preg_replace('/(?<=[\d)])\s*[xX]\s*(?=[\d(])/', ' * ', $cleaned);
+    $cleaned = trim(preg_replace('/^(?:what\s+is|calculate|evaluate|solve|compute)\s+/i', '', $cleaned));
+    if (!preg_match('/[+\-*\/%=]/', $cleaned) || !preg_match('/\d/', $cleaned)) return null;
+    $parts = explode('=', $cleaned);
+    if (count($parts) > 2) return null;
+    $lhs = trim($parts[0]);
+    $lhsVal = synapse_eval_arithmetic_expr($lhs);
+    if ($lhsVal === null) return null;
+    $lhsFmt = trim(preg_replace('/\s+/', ' ', preg_replace('/\s*([+\-*\/%])\s*/', ' $1 ', $lhs)));
+    $aStr = synapse_fmt_num($lhsVal);
+    if (count($parts) === 2) {
+        $rhsVal = synapse_eval_arithmetic_expr(trim($parts[1]));
+        if ($rhsVal === null) return null;
+        $rStr = synapse_fmt_num($rhsVal);
+        $ok = abs($lhsVal - $rhsVal) < 1e-6;
+        $verdict = $ok ? "Your proposed value **$rStr** is **correct**!" : "Your proposed value **$rStr** is **incorrect** (the exact result is **$aStr**, not $rStr).";
+        return "**Step-by-step calculation:**\n`$lhsFmt = $aStr`\n\n$verdict";
+    }
+    return "**Step-by-step calculation:**\n`$lhsFmt = $aStr`\n\n**Answer:** **$aStr**";
+}
+
+function synapse_match_score_or_gibberish($question, $normQuery) {
+    $lower = strtolower(trim($question));
+    // 1. Score sharing (e.g., "i scored 48/100 in quiz", "I got 80% in Python")
+    if (preg_match('/\b(?:i\s+)?(?:scored|got|achieved|earned|score\s+is)\s+(\d+(?:\.\d+)?)\s*(?:\/|out\s+of)\s*(\d+(?:\.\d+)?)/i', $lower, $m) ||
+        preg_match('/\b(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s+in\s+(?:quiz|test|exam|python|sql|java|c|dsa|aptitude)/i', $lower, $m)) {
+        $num = floatval($m[1]);
+        $den = max(floatval($m[2]), 1.0);
+        $pct = intval(round(($num / $den) * 100));
+        $disp = "{$m[1]}/{$m[2]}";
+    } elseif (preg_match('/\b(?:i\s+)?(?:scored|got|achieved|earned|score\s+is)\s+(\d+(?:\.\d+)?)\s*%/i', $lower, $pm)) {
+        $pct = intval(round(floatval($pm[1])));
+        $disp = "{$pct}%";
+    } else {
+        $pct = null;
+        $disp = '';
+    }
+
+    if ($pct !== null) {
+        if ($pct >= 80) {
+            return "Great job scoring **$disp** ($pct%)! Keep your momentum going with a harder chapter or a Mixed Quiz to sharpen speed.";
+        } elseif ($pct >= 55) {
+            return "Solid effort scoring **$disp** ($pct%)! Review the questions you missed in your **Mistake Vault**, do a quick 5-minute recap, and you'll cross 80% next try.";
+        }
+        return "Good effort taking the quiz and scoring **$disp** ($pct%)—every attempt builds retention! Open your **Mistake Vault** to review the missed questions, do a 5-minute revision of those concepts, and retake the quiz when ready.";
+    }
+
+    // 2. Gibberish / keyboard mash check
+    $words = array_values(array_filter(preg_split('/\s+/', trim($normQuery))));
+    $knownLong = ['javascript', 'typescript', 'programming', 'authentication', 'polymorphism', 'encapsulation', 'implementation', 'multithreading', 'backpropagation', 'normalization', 'microservices', 'configuration', 'architecture'];
+    foreach ($words as $w) {
+        if (strlen($w) >= 14 && !in_array($w, $knownLong, true) &&
+            (preg_match('/[bcdfghjklmnpqrstvwxyz]{5,}/', $w) || preg_match('/(.)\1{2,}/', $w) || count($words) <= 2)) {
+            return "I didn't quite catch that—could you rephrase your question or tell me which topic you want to study?";
+        }
+    }
+    if (!empty($words)) {
+        $allNoVowels = true;
+        foreach ($words as $w) {
+            if (strlen($w) < 4 || preg_match('/[aeiouy]/', $w)) {
+                $allNoVowels = false;
+                break;
+            }
+        }
+        if ($allNoVowels) {
+            return "I didn't quite catch that—could you rephrase your question or tell me which topic you want to study?";
+        }
+    }
+    return null;
+}
+
+function synapse_is_reask_query($normQuery) {
+    $q = trim($normQuery);
+    return in_array($q, ['i asked you', 'i asked u', 'answer me', 'you didnt answer', 'you did not answer', 'answer my question', 'reply to my question', 'answer'], true) ||
+        strpos($q, 'i asked you') !== false ||
+        strpos($q, 'you didnt answer') !== false ||
+        strpos($q, 'you did not answer') !== false;
+}
+
+function synapse_extract_previous_user_question($history) {
+    if (!is_array($history) || empty($history)) return '';
+    for ($i = count($history) - 1; $i >= 0; $i--) {
+        if (($history[$i]['role'] ?? '') === 'user') {
+            $txt = trim((string)($history[$i]['content'] ?? ''));
+            $norm = strtolower(trim(preg_replace('/[^a-zA-Z0-9\s]/', ' ', $txt)));
+            if ($txt !== '' && !synapse_is_reask_query($norm)) {
+                return $txt;
+            }
+        }
+    }
+    return '';
+}
+
+function synapse_match_interesting_concept($normQuery) {
+    $q = trim($normQuery);
+    $isInteresting = strpos($q, 'interesting concept') !== false ||
+        strpos($q, 'interesting topic') !== false ||
+        strpos($q, 'concept to read') !== false ||
+        strpos($q, 'topic to read') !== false ||
+        strpos($q, 'suggest a topic') !== false ||
+        strpos($q, 'suggest topic') !== false ||
+        strpos($q, 'suggest a concept') !== false ||
+        strpos($q, 'something interesting') !== false ||
+        strpos($q, 'random concept') !== false ||
+        strpos($q, 'anything interesting') !== false;
+    if (!$isInteresting) return null;
+
+    $concepts = [
+        [
+            'subject' => 'DSA',
+            'topic' => 'Binary Search (O(log N))',
+            'reply' => "**Binary Search — Finding Items in Logarithmic Time**\n\nInstead of scanning a sorted list one by one, Binary Search checks the middle element and discards half the search space each step. Even across 1 billion sorted items, it takes at most ~30 comparisons!\n\n```python\ndef binary_search(arr, target):\n    l, r = 0, len(arr) - 1\n    while l <= r:\n        m = (l + r) // 2\n        if arr[m] == target: return m\n        l, r = (m + 1, r) if arr[m] < target else (l, m - 1)\n    return -1\n```"
+        ],
+        [
+            'subject' => 'DSA',
+            'topic' => 'Hash Tables (O(1) Lookup)',
+            'reply' => "**Hash Tables — Instant O(1) Lookups**\n\nA hash table converts a key (like `\"Kishore\"`) into an array index using a hash function so you jump straight to the value in constant O(1) time without scanning everything. That's how Python `dict` and Java `HashMap` work under the hood.\n\n```python\nscores = {\"Alice\": 91, \"Kishore\": 96}\nprint(scores.get(\"Kishore\"))  # Instant O(1) lookup -> 96\n```"
+        ],
+        [
+            'subject' => 'Algorithms',
+            'topic' => 'Recursion',
+            'reply' => "**Recursion — Functions Calling Themselves**\n\nRecursion solves a big problem by breaking it into a smaller copy of itself until it hits a stopping condition called the base case. Every tree traversal, file explorer, and backtracking puzzle uses recursion.\n\n```python\ndef factorial(n):\n    return 1 if n <= 1 else n * factorial(n - 1)\n\nprint(factorial(5))  # 120\n```"
+        ],
+        [
+            'subject' => 'SQL & Databases',
+            'topic' => 'ACID Transactions in SQL',
+            'reply' => "**ACID Transactions — How Banks Prevent Lost Money**\n\nACID guarantees that multi-step database updates succeed completely or roll back cleanly (**Atomicity**, **Consistency**, **Isolation**, **Durability**). If power fails mid-transfer, neither account is left half-updated.\n\n```sql\nSTART TRANSACTION;\nUPDATE accounts SET balance = balance - 500 WHERE id = 1;\nUPDATE accounts SET balance = balance + 500 WHERE id = 2;\nCOMMIT;\n```"
+        ],
+        [
+            'subject' => 'Computer Networks',
+            'topic' => 'How HTTPS/TLS Encryption Works',
+            'reply' => "**How HTTPS/TLS Keeps Your Data Private**\n\nWhen you open an `https://` URL, client and server verify a digital certificate, use asymmetric cryptography to exchange a shared secret session key, and then encrypt all traffic rapidly using symmetric AES.\n\n```http\nGET /auth/login.php HTTP/1.1   # Encrypted end-to-end inside TLS tunnel\n```"
+        ],
+        [
+            'subject' => 'Algorithms',
+            'topic' => 'Big-O Time Complexity',
+            'reply' => "**Big-O Time Complexity — Measuring Code Speed at Scale**\n\nBig-O describes how runtime grows as input size N$ scales: O(1)$ stays flat, O(log N)$ halves work each step, O(N)$ scans once, and O(N^2)$ loops inside loops.\n\n```python\n# O(N) single pass to find maximum instead of O(N^2) pairwise checks\nbest = max([12, 45, 7, 89, 23])  # 89\n```"
+        ],
+        [
+            'subject' => 'AI & ML',
+            'topic' => 'Neural Networks',
+            'reply' => "**Neural Networks — Learning Patterns Through Weights**\n\nAn artificial neural network stacks layers of weighted connections and activation functions that adjust via backpropagation until predictions match training labels.\n\n```python\n# Single neuron output: activation(w1*x1 + w2*x2 + bias)\noutput = max(0, 0.8 * 2.0 + 0.5 * 1.0 - 0.3)  # ReLU activation\n```"
+        ],
+        [
+            'subject' => 'Software Architecture',
+            'topic' => 'REST APIs',
+            'reply' => "**REST APIs — Stateless Client-Server Communication**\n\nA REST API lets mobile apps and servers exchange structured JSON over HTTP methods (`GET` to read, `POST` to create, `PUT` to update, `DELETE` to remove) without storing client session state on every call.\n\n```http\nPOST /Synapse_backend/auth/ai_tutor.php?action=chat\n{\"question\": \"What is REST?\"}\n```"
+        ]
+    ];
+    return $concepts[array_rand($concepts)];
+}
+
+function synapse_match_how_to_guide($normQuery) {
+    $q = trim($normQuery);
+    if (preg_match('/\bhow\s+to\s+(?:develop|build|make|create|design)\s+(?:an?\s+)?(?:mobile\s+|android\s+)?apps?\b/i', $q)) {
+        return [
+            'p1' => "**How to Develop an App — 5-Step Roadmap:**\n\n" .
+                "1. **Define Your Idea & Screens:** Sketch core features and wireframes (Login, Home, Detail screen).\n" .
+                "2. **Choose Your Tech Stack:** Use **Kotlin + Jetpack Compose** (native Android), Swift (iOS), or Flutter / React Native (cross-platform).\n" .
+                "3. **Build UI & State Management:** Create reusable screens driven by `ViewModel` and reactive `StateFlow`.\n" .
+                "4. **Connect Storage & APIs:** Persist local data with **Room DB** and sync online via **Retrofit + REST APIs**.\n" .
+                "5. **Test & Release:** Write unit/UI tests, profile performance, and export a signed `.apk` / `.aab`.",
+            'p2' => "* **Starter Jetpack Compose Snippet (`MainActivity.kt`):**\n```kotlin\n@Composable\nfun HelloAppScreen() {\n    var clicks by remember { mutableStateOf(0) }\n    Button(onClick = { clicks++ }) {\n        Text(\"Clicked \$clicks times\")\n    }\n}\n```",
+            'subject' => 'App Development',
+            'topic' => 'How to Develop an App'
+        ];
+    }
+    if (preg_match('/\bhow\s+to\s+(?:develop|build|make|create|design)\s+(?:a\s+)?(?:website|web\s*app|webpage)\b/i', $q)) {
+        return [
+            'p1' => "**How to Build a Website — 5-Step Roadmap:**\n\n" .
+                "1. **Plan Structure & Layout:** List pages and sketch navigation flow.\n" .
+                "2. **Structure with HTML:** Use semantic tags (`<header>`, `<main>`, `<section>`).\n" .
+                "3. **Style with CSS:** Apply Flexbox/Grid and responsive breakpoints.\n" .
+                "4. **Add Interactivity:** Use JavaScript or React to handle events and fetch APIs.\n" .
+                "5. **Deploy Online:** Host on GitHub Pages, Vercel, or Netlify.",
+            'p2' => "* **Starter Web Snippet (`index.html`):**\n```html\n<!DOCTYPE html>\n<html>\n  <body>\n    <h1>My First Website</h1>\n    <button onclick=\"alert('Hello!')\">Click Me</button>\n  </body>\n</html>\n```",
+            'subject' => 'Web Development',
+            'topic' => 'How to Build a Website'
+        ];
+    }
+    if (preg_match('/\bhow\s+to\s+(?:learn|start|master)\s+(?:coding|programming|code)\b/i', $q)) {
+        return [
+            'p1' => "**How to Learn Coding — 5-Step Roadmap:**\n\n" .
+                "1. **Pick One Starter Language:** Start with **Python** (clean syntax) or **C** (strong fundamentals).\n" .
+                "2. **Master Basics:** Variables, data types, `if/else` conditionals, and loops.\n" .
+                "3. **Write Functions & Solve Problems:** Practice 2–3 small problems daily.\n" .
+                "4. **Learn DSA:** Arrays, Hash Maps, Recursion, Trees, and Big-O complexity.\n" .
+                "5. **Build Real Projects:** Create a calculator, to-do app, or API client.",
+            'p2' => "* **First Python Practice Snippet:**\n```python\ndef is_even(n: int) -> bool:\n    return n % 2 == 0\n\nprint(is_even(10))  # True\n```",
+            'subject' => 'Programming Roadmap',
+            'topic' => 'How to Learn Coding'
+        ];
+    }
+    if (preg_match('/\bhow\s+to\s+(?:prepare|crack|study)\s+(?:for\s+)?(?:placements?|interviews?|campus)\b/i', $q)) {
+        return [
+            'p1' => "**How to Prepare for Placements — 5-Step Roadmap:**\n\n" .
+                "1. **DSA Daily:** Master Arrays, Strings, Hash Maps, Two Pointers, Stacks/Queues, and Binary Search.\n" .
+                "2. **One Core Language & OOPs:** Be fluent in Python, Java, or C++.\n" .
+                "3. **CS Fundamentals:** Revise SQL Joins/Normalization, OS Processes/Deadlocks, and TCP/HTTP.\n" .
+                "4. **Strong Projects:** Prepare crisp explanations of 2 projects you built.\n" .
+                "5. **Aptitude & Mock Interviews:** Time yourself on quantitative shortcuts and behavioral answers.",
+            'p2' => "* **High-Yield SQL Interview Check:**\n```sql\nSELECT MAX(salary) FROM employees\nWHERE salary < (SELECT MAX(salary) FROM employees);\n```",
+            'subject' => 'Placement Prep',
+            'topic' => 'Placement Preparation Roadmap'
+        ];
+    }
+    return null;
+}
+
+function synapse_build_progressive_step_reply($subjectName, $step = 1) {
+    $step = max(1, min(4, intval($step)));
+    if ($subjectName === 'C Programming') {
+        if ($step === 1) {
+            return [
+                'p1' => "**Step 1 of C Programming: Structure, Variables & Data Types**\n\nEvery C program starts inside `main()`, declares typed variables (`int`, `float`, `char`), and uses `printf()` / `scanf()` from `<stdio.h>` for input and output.",
+                'p2' => "* **Beginner Runnable Example:**\n```c\n#include <stdio.h>\n\nint main() {\n    int age = 20;\n    float score = 92.5;\n    printf(\"Age: %d, Score: %.1f\\n\", age, score);\n    return 0;\n}\n```\n\nSay **\"step 2\"** whenever you're ready for Input (`scanf`) & Conditionals!",
+                'subject' => 'C Programming',
+                'topic' => 'C Basics: Variables & printf'
+            ];
+        } elseif ($step === 2) {
+            return [
+                'p1' => "**Step 2 of C Programming: Conditionals (`if`/`else`) & `scanf()` Input**\n\nUse `scanf()` to read user input into a variable's memory address (`&var`), and use `if / else if / else` branches to control program flow.",
+                'p2' => "* **Runnable Example:**\n```c\n#include <stdio.h>\n\nint main() {\n    int marks = 85;\n    if (marks >= 90) printf(\"Grade A\\n\");\n    else if (marks >= 75) printf(\"Grade B\\n\");\n    else printf(\"Keep practicing!\\n\");\n    return 0;\n}\n```\n\nSay **\"step 3\"** next for Loops (`for`/`while`) & Functions!",
+                'subject' => 'C Programming',
+                'topic' => 'C Step 2: Conditionals & Input'
+            ];
+        } elseif ($step === 3) {
+            return [
+                'p1' => "**Step 3 of C Programming: Loops & Functions**\n\nLoops repeat blocks cleanly, while functions break logic into reusable building blocks.",
+                'p2' => "* **Runnable Example:**\n```c\n#include <stdio.h>\n\nint square(int n) { return n * n; }\n\nint main() {\n    for (int i = 1; i <= 4; i++) printf(\"%d^2 = %d\\n\", i, square(i));\n    return 0;\n}\n```\n\nSay **\"step 4\"** next for Arrays & Pointers!",
+                'subject' => 'C Programming',
+                'topic' => 'C Step 3: Loops & Functions'
+            ];
+        } else {
+            return [
+                'p1' => "**Step 4 of C Programming: Arrays & Pointers Basics**\n\nArrays store fixed-size lists in contiguous memory, and pointers (`int *p = &x`) store memory addresses directly.",
+                'p2' => "* **Runnable Example:**\n```c\n#include <stdio.h>\n\nint main() {\n    int nums[3] = {10, 20, 30};\n    int *ptr = nums;\n    printf(\"First = %d\\n\", *ptr);\n    return 0;\n}\n```",
+                'subject' => 'C Programming',
+                'topic' => 'C Step 4: Arrays & Pointers'
+            ];
+        }
+    } elseif ($subjectName === 'Python') {
+        if ($step === 2) {
+            return [
+                'p1' => "**Step 2 of Python: Conditionals & Lists**\n\nUse `if / elif / else` for branching and lists `[]` to store ordered collections.",
+                'p2' => "* **Runnable Example:**\n```python\nscores = [82, 91, 76]\nfor s in scores:\n    print(s, \"->\", \"Pass\" if s >= 80 else \"Review\")\n```\n\nSay **\"step 3\"** for Functions & Dictionaries!",
+                'subject' => 'Python',
+                'topic' => 'Python Step 2: Conditionals & Lists'
+            ];
+        }
+        return [
+            'p1' => "Awesome, let's dive into Python! 🚀 **Lesson 1 (Basics: Variables, Data Types & Print)**\n\nPython infers types automatically (`int`, `str`, `float`, `list`) and prints cleanly with `print()`.",
+            'p2' => "```python\nname = \"Kishore\"\nscore = 95\nprint(f\"Hello {name}, score = {score}\")\n```\n\nReady for Step 2 (if/else & loops), or want to try a quick practice question first?",
+            'subject' => 'Python',
+            'topic' => 'Python Basics: Variables & print'
+        ];
+    }
+    return synapse_build_scratch_step1_reply($subjectName);
+}
+
+function synapse_build_scratch_step1_reply($subjectName) {
+    switch ($subjectName) {
+        case 'C Programming':
+            return [
+                'p1' => "**Step 1 of C Programming: Structure, Variables & Data Types**\n\nEvery C program starts inside `main()`, declares typed variables (`int`, `float`, `char`), and uses `printf()` / `scanf()` from `<stdio.h>` for input and output.",
+                'p2' => "* **Beginner Runnable Example:**\n```c\n#include <stdio.h>\n\nint main() {\n    int age = 20;\n    float score = 92.5;\n    printf(\"Age: %d, Score: %.1f\\n\", age, score);\n    return 0;\n}\n```",
+                'subject' => 'C Programming',
+                'topic' => 'C Basics: Variables & printf'
+            ];
+        case 'Python':
+            return [
+                'p1' => "**Step 1 of Python: Variables, Types & Output**\n\nPython creates variables automatically without declaring types (`int`, `str`, `float`, `list`) and prints output cleanly with `print()`.",
+                'p2' => "* **Beginner Runnable Example:**\n```python\nname = \"Kishore\"\nscore = 95\nprint(f\"Hello {name}, score = {score}\")\n```",
+                'subject' => 'Python',
+                'topic' => 'Python Basics: Variables & print'
+            ];
+        case 'Java':
+            return [
+                'p1' => "**Step 1 of Java: Classes, `main()` & Variables**\n\nJava code lives inside a `class`, starts execution in `public static void main(String[] args)`, and stores values in strongly typed variables like `int` and `String`.",
+                'p2' => "* **Beginner Runnable Example:**\n```java\npublic class Main {\n    public static void main(String[] args) {\n        String name = \"Student\";\n        int level = 1;\n        System.out.println(\"Hi \" + name + \", Step \" + level);\n    }\n}\n```",
+                'subject' => 'Java',
+                'topic' => 'Java Basics: Class & Variables'
+            ];
+        case 'Kotlin':
+            return [
+                'p1' => "**Step 1 of Kotlin: `val`/`var` & `fun main()`**\n\nKotlin uses `val` for read-only values, `var` for mutable variables, and `println()` inside `fun main()`.",
+                'p2' => "* **Beginner Runnable Example:**\n```kotlin\nfun main() {\n    val language = \"Kotlin\"\n    var step = 1\n    println(\"Learning \$language - Step \$step\")\n}\n```",
+                'subject' => 'Kotlin',
+                'topic' => 'Kotlin Basics: val, var & main'
+            ];
+        case 'SQL':
+            return [
+                'p1' => "**Step 1 of SQL: Tables, `SELECT` & `WHERE`**\n\nSQL stores records in tables (rows and columns). You start by picking columns with `SELECT` and filtering rows with `WHERE`.",
+                'p2' => "* **Beginner Example:**\n```sql\nCREATE TABLE students (id INT PRIMARY KEY, name VARCHAR(50), marks INT);\nINSERT INTO students VALUES (1, 'Kishore', 92);\nSELECT name, marks FROM students WHERE marks >= 80;\n```",
+                'subject' => 'SQL',
+                'topic' => 'SQL Basics: SELECT & WHERE'
+            ];
+        default:
+            return null;
+    }
 }
 
 function synapse_extract_short_summary($text, $maxWords = 35) {
@@ -142,6 +648,403 @@ function synapse_extract_short_summary($text, $maxWords = 35) {
         $result = implode(' ', array_slice($words, 0, $maxWords)) . '...';
     }
     return $result;
+}
+
+function synapse_get_concept_overview_catalog() {
+    static $catalog = null;
+    if ($catalog !== null) return $catalog;
+    $catalog = [
+        'java' => [
+            'subject' => 'Java',
+            'topic' => 'What is Java?',
+            'p1' => "**Java** is a high-level, object-oriented programming language designed around the *\"Write Once, Run Anywhere\"* principle using the Java Virtual Machine (JVM). It enforces strong static typing and automatic garbage collection for reliable backend, Android, and enterprise applications.",
+            'p2' => "* **Example:**\n```java\npublic class Main {\n    public static void main(String[] args) {\n        System.out.println(\"Hello, World!\");\n    }\n}\n```"
+        ],
+        'python' => [
+            'subject' => 'Python',
+            'topic' => 'What is Python?',
+            'p1' => "**Python** is a high-level, interpreted programming language known for clean, English-like syntax and rapid development. It supports object-oriented and functional styles across AI/ML, web backends, automation, and data analysis.",
+            'p2' => "* **Example:**\n```python\nname = \"SYNAPSE\"\nprint(\"Hello, World!\")\nprint(f\"Welcome to {name}!\")\n```"
+        ],
+        'kotlin' => [
+            'subject' => 'Kotlin',
+            'topic' => 'What is Kotlin?',
+            'p1' => "**Kotlin** is a modern, statically typed programming language created by JetBrains that runs on the JVM and compiles to native code. It eliminates null-pointer bugs with built-in null safety and is Google's preferred language for Android development.",
+            'p2' => "* **Example:**\n```kotlin\nfun main() {\n    val language = \"Kotlin\"\n    println(\"Hello, \$language!\")\n}\n```"
+        ],
+        'c' => [
+            'subject' => 'C Programming',
+            'topic' => 'What is C Programming?',
+            'p1' => "**C** is a fast, general-purpose procedural programming language created by Dennis Ritchie in 1972 at Bell Labs. It gives direct hardware and memory access through pointers, forming the base for OS kernels, compilers, and embedded systems.",
+            'p2' => "* **Example:**\n```c\n#include <stdio.h>\n\nint main() {\n    int sum = 5 + 3;\n    printf(\"Hello, C! Sum = %d\\n\", sum);\n    return 0;\n}\n```"
+        ],
+        'cpp' => [
+            'subject' => 'C++',
+            'topic' => 'What is C++?',
+            'p1' => "**C++** is a compiled, high-performance extension of C created by Bjarne Stroustrup that adds classes, templates, and object-oriented programming. It is widely used for competitive programming, game engines, browsers, and real-time systems.",
+            'p2' => "* **Example:**\n```cpp\n#include <iostream>\nusing namespace std;\n\nint main() {\n    cout << \"Hello, C++!\" << endl;\n    return 0;\n}\n```"
+        ],
+        'csharp' => [
+            'subject' => 'C#',
+            'topic' => 'What is C#?',
+            'p1' => "**C# (C-Sharp)** is a modern, statically typed object-oriented language developed by Microsoft on the .NET platform. It is commonly used to build web APIs, desktop apps, cloud services, and Unity games.",
+            'p2' => "* **Example:**\n```csharp\nusing System;\n\nclass Program {\n    static void Main() {\n        Console.WriteLine(\"Hello, C#!\");\n    }\n}\n```"
+        ],
+        'javascript' => [
+            'subject' => 'JavaScript',
+            'topic' => 'What is JavaScript?',
+            'p1' => "**JavaScript** is the dynamic scripting language of the web that makes web pages interactive inside every browser. Using Node.js, it also runs on servers to power full-stack APIs and real-time apps.",
+            'p2' => "* **Example:**\n```javascript\nconst greet = (name) => `Hello, \${name}!`;\nconsole.log(greet(\"JavaScript\"));\n```"
+        ],
+        'typescript' => [
+            'subject' => 'TypeScript',
+            'topic' => 'What is TypeScript?',
+            'p1' => "**TypeScript** is a statically typed superset of JavaScript built by Microsoft that catches type bugs at compile time. Every valid JavaScript file works in TypeScript, and it compiles directly into clean JavaScript.",
+            'p2' => "* **Example:**\n```typescript\nfunction add(a: number, b: number): number {\n    return a + b;\n}\nconsole.log(add(4, 6));\n```"
+        ],
+        'dart' => [
+            'subject' => 'Dart',
+            'topic' => 'What is Dart?',
+            'p1' => "**Dart** is a client-optimized, type-safe programming language created by Google for fast cross-platform interfaces. It powers the **Flutter** framework to compile single codebases cleanly to Android, iOS, web, and desktop.",
+            'p2' => "* **Example:**\n```dart\nvoid main() {\n  final greeting = 'Hello, Dart!';\n  print(greeting);\n}\n```"
+        ],
+        'go' => [
+            'subject' => 'Go (Golang)',
+            'topic' => 'What is Go?',
+            'p1' => "**Go (Golang)** is a fast, compiled language developed at Google featuring simple syntax and lightweight concurrency via goroutines. It is heavily used for cloud microservices, Kubernetes, Docker, and distributed servers.",
+            'p2' => "* **Example:**\n```go\npackage main\nimport \"fmt\"\n\nfunc main() {\n    fmt.Println(\"Hello, Go!\")\n}\n```"
+        ],
+        'rust' => [
+            'subject' => 'Rust',
+            'topic' => 'What is Rust?',
+            'p1' => "**Rust** is a modern systems programming language focused on C-level speed with strict memory safety enforced at compile time. Its ownership and borrow checker eliminate null pointers and data races without a garbage collector.",
+            'p2' => "* **Example:**\n```rust\nfn main() {\n    let name = \"Rust\";\n    println!(\"Hello, {}!\", name);\n}\n```"
+        ],
+        'swift' => [
+            'subject' => 'Swift',
+            'topic' => 'What is Swift?',
+            'p1' => "**Swift** is Apple's fast, type-safe programming language created for iOS, macOS, watchOS, and tvOS development. It pairs clean, expressive syntax with Automatic Reference Counting (ARC) memory management and optional null safety.",
+            'p2' => "* **Example:**\n```swift\nlet platform = \"Swift\"\nprint(\"Hello, \\(platform)!\")\n```"
+        ],
+        'php' => [
+            'subject' => 'PHP',
+            'topic' => 'What is PHP?',
+            'p1' => "**PHP** is a widely used server-side scripting language tailored for dynamic web pages, REST APIs, and database-driven backends. It interacts natively with MySQL and powers frameworks like Laravel and platforms like WordPress.",
+            'p2' => "* **Example:**\n```php\n<?php\n\$user = \"Student\";\necho \"Hello, \" . \$user . \"!\";\n?>\n```"
+        ],
+        'sql' => [
+            'subject' => 'SQL',
+            'topic' => 'What is SQL?',
+            'p1' => "**Structured Query Language (SQL)** is the standard declarative language for storing, querying, and updating data in relational databases (RDBMS) like MySQL and PostgreSQL. You describe *what* data you want, and the database engine executes the retrieval plan.",
+            'p2' => "* **Example:**\n```sql\nSELECT name, score\nFROM students\nWHERE score >= 80\nORDER BY score DESC;\n```"
+        ],
+        'html' => [
+            'subject' => 'HTML',
+            'topic' => 'What is HTML?',
+            'p1' => "**HTML (HyperText Markup Language)** is the standard markup language that defines the structure and semantic elements of every web page. It uses nested tags like `<header>`, `<h1>`, and `<p>` to organize text, links, forms, and media.",
+            'p2' => "* **Example:**\n```html\n<!DOCTYPE html>\n<html>\n  <body>\n    <h1>Hello, Web!</h1>\n    <p>Welcome to HTML.</p>\n  </body>\n</html>\n```"
+        ],
+        'css' => [
+            'subject' => 'CSS',
+            'topic' => 'What is CSS?',
+            'p1' => "**CSS (Cascading Style Sheets)** controls the visual design, colors, typography, and responsive layout (Flexbox/Grid) of HTML web pages. Separating CSS from HTML keeps content clean and easy to style across screen sizes.",
+            'p2' => "* **Example:**\n```css\n.card {\n  background-color: #13141b;\n  color: #ffffff;\n  padding: 16px;\n  border-radius: 12px;\n}\n```"
+        ],
+        'html_css' => [
+            'subject' => 'HTML & CSS',
+            'topic' => 'What is HTML/CSS?',
+            'p1' => "**HTML** provides the semantic structure of a web page (headings, buttons, forms), while **CSS** styles its visual appearance (colors, fonts, Flexbox/Grid layouts). Together they form the foundational frontend layer of every website.",
+            'p2' => "* **Example:**\n```html\n<style>\n  .btn { background: #ff7a00; color: #fff; padding: 8px 16px; border-radius: 8px; }\n</style>\n<button class=\"btn\">Click Me</button>\n```"
+        ],
+        'react' => [
+            'subject' => 'React',
+            'topic' => 'What is React?',
+            'p1' => "**React** is a declarative JavaScript library maintained by Meta for building fast, component-based user interfaces. It tracks UI state and updates only changed screen elements efficiently using a Virtual DOM.",
+            'p2' => "* **Example:**\n```jsx\nfunction Welcome({ name }) {\n  return <h1>Hello, {name}!</h1>;\n}\n// Usage: <Welcome name=\"React\" />\n```"
+        ],
+        'recursion' => [
+            'subject' => 'Algorithms',
+            'topic' => 'What is Recursion?',
+            'p1' => "**Recursion** is a problem-solving technique where a function calls itself on a smaller subproblem until it hits a **base case** that stops further calls. It is ideal for trees, graphs, backtracking, and divide-and-conquer problems.",
+            'p2' => "* **Example:**\n```python\ndef factorial(n: int) -> int:\n    if n <= 1:\n        return 1  # Base case\n    return n * factorial(n - 1)\n\nprint(factorial(5))  # Output: 120\n```"
+        ],
+        'api' => [
+            'subject' => 'Software Architecture',
+            'topic' => 'What is an API?',
+            'p1' => "**An API (Application Programming Interface)** is a structured contract of endpoints and data formats that lets two software applications communicate reliably. For example, a mobile app sends an HTTP request to a backend REST API to fetch JSON user data.",
+            'p2' => "* **Example:**\n```http\nGET /Synapse_backend/auth/get_profile.php?user_id=5 HTTP/1.1\nAccept: application/json\n\n/* Response JSON: */\n{ \"status\": \"success\", \"user\": { \"id\": 5, \"name\": \"Kishore\" } }\n```"
+        ],
+        'oop' => [
+            'subject' => 'Object-Oriented Programming',
+            'topic' => 'What is OOP?',
+            'p1' => "**OOP (Object-Oriented Programming)** organizes code into reusable blueprints called **classes** and instances called **objects** that bundle data and methods together. Its four core pillars are Encapsulation, Inheritance, Polymorphism, and Abstraction.",
+            'p2' => "* **Example:**\n```java\nclass Student {\n    String name;\n    Student(String name) { this.name = name; }\n    void greet() { System.out.println(\"Hi, I'm \" + name); }\n}\n// new Student(\"Kishore\").greet();\n```"
+        ],
+        'dsa' => [
+            'subject' => 'Data Structures & Algorithms',
+            'topic' => 'What is DSA?',
+            'p1' => "**DSA (Data Structures & Algorithms)** is the study of organizing data efficiently (arrays, hash maps, trees, graphs) and designing step-by-step procedures (sorting, searching, dynamic programming) to solve problems with minimal time and memory.",
+            'p2' => "* **Example:**\n```python\n# O(1) lookup using a Hash Map (dict) vs O(N) list scan\nscores = {\"Alice\": 92, \"Kishore\": 96}\nprint(scores[\"Kishore\"])  # Instant O(1) access -> 96\n```"
+        ],
+        'git' => [
+            'subject' => 'Developer Tools',
+            'topic' => 'What is Git?',
+            'p1' => "**Git** is a distributed version control system that tracks every change made to source code over time. It lets developers create isolated branches, revert mistakes, and collaborate cleanly on projects.",
+            'p2' => "* **Example:**\n```bash\ngit checkout -b feature/login\ngit add .\ngit commit -m \"Add user login validation\"\n```"
+        ],
+        'json' => [
+            'subject' => 'Data Formats',
+            'topic' => 'What is JSON?',
+            'p1' => "**JSON (JavaScript Object Notation)** is a lightweight, human-readable text format for representing structured key-value data and arrays. It is the universal data interchange format used by REST APIs and mobile backends.",
+            'p2' => "* **Example:**\n```json\n{\n  \"id\": 101,\n  \"language\": \"Kotlin\",\n  \"isNullSafe\": true,\n  \"targets\": [\"Android\", \"JVM\"]\n}\n```"
+        ],
+        'http' => [
+            'subject' => 'Computer Networks',
+            'topic' => 'What is HTTP?',
+            'p1' => "**HTTP (Hypertext Transfer Protocol)** is the request-response protocol powering communication between web/mobile clients and backend servers. Clients send methods like `GET` or `POST`, and servers respond with status codes (e.g., `200 OK`, `404 Not Found`) and payloads.",
+            'p2' => "* **Example:**\n```http\nPOST /auth/login.php HTTP/1.1\nContent-Type: application/json\n\n{\"email\": \"user@example.com\", \"password\": \"secret\"}\n```"
+        ],
+        'binary_search' => [
+            'subject' => 'Data Structures & Algorithms',
+            'topic' => 'What is Binary Search?',
+            'p1' => "**Binary Search** is an efficient O(log N) search algorithm on a **sorted** list that repeatedly checks the middle element and discards half of the remaining search space on each step.",
+            'p2' => "* **Example:**\n```python\ndef binary_search(nums, target):\n    l, r = 0, len(nums) - 1\n    while l <= r:\n        mid = (l + r) // 2\n        if nums[mid] == target: return mid\n        if nums[mid] < target: l = mid + 1\n        else: r = mid - 1\n    return -1\n```"
+        ],
+        'stack' => [
+            'subject' => 'Data Structures & Algorithms',
+            'topic' => 'What is a Stack?',
+            'p1' => "**A Stack** is a linear data structure following **LIFO (Last In, First Out)**, where items are added and removed only from the top. It is used for function call stacks, undo/redo history, and bracket matching.",
+            'p2' => "* **Example:**\n```python\nstack = []\nstack.append(10)  # push\nstack.append(20)  # push\nprint(stack.pop())  # 20 (Last In, First Out)\n```"
+        ],
+        'queue' => [
+            'subject' => 'Data Structures & Algorithms',
+            'topic' => 'What is a Queue?',
+            'p1' => "**A Queue** is a linear data structure following **FIFO (First In, First Out)**, where items enter at the rear and exit from the front. It powers CPU task scheduling, print queues, and Breadth-First Search (BFS).",
+            'p2' => "* **Example:**\n```python\nfrom collections import deque\nq = deque([\"task1\", \"task2\"])\nq.append(\"task3\")    # enqueue\nprint(q.popleft())   # \"task1\" (First In, First Out)\n```"
+        ],
+        'linked_list' => [
+            'subject' => 'Data Structures & Algorithms',
+            'topic' => 'What is a Linked List?',
+            'p1' => "**A Linked List** is a dynamic linear data structure of nodes where each node stores a value and a pointer reference to the next node. Unlike arrays, it supports O(1) head insertion/deletion without resizing contiguous memory.",
+            'p2' => "* **Example:**\n```python\nclass Node:\n    def __init__(self, val, next=None):\n        self.val, self.next = val, next\n\nhead = Node(10, Node(20))  # 10 -> 20 -> None\n```"
+        ],
+        'machine_learning' => [
+            'subject' => 'AI & Machine Learning',
+            'topic' => 'What is Machine Learning?',
+            'p1' => "**Machine Learning (ML)** is a subfield of AI where algorithms learn patterns from historical data to make predictions or decisions without being explicitly programmed with fixed rules.",
+            'p2' => "* **Example:**\n```python\n# Real-world ML flow: Train model on past house sizes -> predict new price\nsizes = [[1000], [1500], [2000]]\nprices = [50, 75, 100]  # in Lakhs\n# Learned pattern: ~50k per 1000 sq.ft -> predicts ~125L for 2500 sq.ft\n```"
+        ],
+        'data' => [
+            'subject' => 'Data & Computing',
+            'topic' => 'What is Data?',
+            'p1' => "**Data** refers to raw facts, values, or information (such as numbers, text, images, or records) collected and stored for processing and analysis.",
+            'p2' => "* **Example:**\n```python\n# Structured data vs collection records\nname = \"Kishore\"\nage = 20\nscores = [88, 92, 95]\n```"
+        ],
+        'database' => [
+            'subject' => 'Databases',
+            'topic' => 'What is a Database?',
+            'p1' => "A **Database** is an organized electronic collection of structured data managed by software (like MySQL or PostgreSQL) so applications can store, search, update, and retrieve records reliably.",
+            'p2' => "* **Example:**\n```sql\nCREATE TABLE students (id INT PRIMARY KEY, name VARCHAR(50));\nINSERT INTO students VALUES (1, 'Kishore');\nSELECT * FROM students;\n```"
+        ],
+        'dbms' => [
+            'subject' => 'SQL & Databases',
+            'topic' => 'What is DBMS?',
+            'p1' => "**DBMS (Database Management System)** is system software (such as MySQL, PostgreSQL, or Oracle) that sits between users/apps and stored data to create, query, update, and secure databases reliably.",
+            'p2' => "* **Example:**\n```sql\nSELECT name, marks FROM students WHERE marks >= 80;\n```"
+        ],
+        'types_of_statements' => [
+            'subject' => 'Programming & SQL',
+            'topic' => 'Types of Statements',
+            'p1' => "**Types of Statements in Programming & SQL:**\n\n**1. Programming Statements:**\n• **Declaration:** Introduces variables (`int x;`)\n• **Assignment:** Stores values (`x = 10;`)\n• **Conditional:** Branches logic (`if / else`, `switch`)\n• **Looping:** Repeats blocks (`for`, `while`)\n• **Jump:** Transfers control (`return`, `break`, `continue`)\n\n**2. SQL Statements:**\n• **DDL:** `CREATE`, `ALTER`, `DROP` (structure)\n• **DML:** `SELECT`, `INSERT`, `UPDATE`, `DELETE` (data)\n• **DCL & TCL:** `GRANT`/`REVOKE` (access), `COMMIT`/`ROLLBACK` (transactions)",
+            'p2' => "* **Example (Programming Statements in C/Python):**\n```python\nx = 10               # Assignment\nif x > 5:            # Conditional\n    print(\"Large\")\n```"
+        ],
+        'algorithm' => [
+            'subject' => 'Algorithms',
+            'topic' => 'What is an Algorithm?',
+            'p1' => "An **Algorithm** is a finite, step-by-step sequence of unambiguous instructions used to solve a problem or compute a result efficiently.",
+            'p2' => "* **Example:**\n```python\ndef find_max(nums):\n    best = nums[0]\n    for x in nums:\n        if x > best: best = x\n    return best\n```"
+        ],
+        'variable' => [
+            'subject' => 'Programming Basics',
+            'topic' => 'What is a Variable?',
+            'p1' => "A **Variable** is a named container in memory that stores a value—such as a number, text string, or boolean—that a program can read and update during execution.",
+            'p2' => "* **Example:**\n```python\nscore = 90\nscore = score + 5  # Updated to 95\nprint(score)\n```"
+        ],
+        'array' => [
+            'subject' => 'Data Structures',
+            'topic' => 'What is an Array?',
+            'p1' => "An **Array** is a collection of elements stored in contiguous memory locations and accessed directly in O(1) time using an integer index starting at `0`.",
+            'p2' => "* **Example:**\n```python\nmarks = [75, 88, 92, 96]\nprint(marks[0])   # First element: 75\nprint(marks[-1])  # Last element: 96\n```"
+        ],
+        'string' => [
+            'subject' => 'Programming Basics',
+            'topic' => 'What is a String?',
+            'p1' => "A **String** is an ordered sequence of characters (letters, digits, symbols) enclosed in quotes to represent text in a program.",
+            'p2' => "* **Example:**\n```python\ngreeting = \"Hello SYNAPSE\"\nprint(greeting.upper())  # HELLO SYNAPSE\nprint(len(greeting))     # 13\n```"
+        ],
+        'function' => [
+            'subject' => 'Programming Basics',
+            'topic' => 'What is a Function?',
+            'p1' => "A **Function** is a reusable, named block of code that accepts inputs (parameters), performs a specific task, and optionally returns a result.",
+            'p2' => "* **Example:**\n```python\ndef square(n: int) -> int:\n    return n * n\n\nprint(square(6))  # Output: 36\n```"
+        ],
+        'loop' => [
+            'subject' => 'Control Flow',
+            'topic' => 'What is a Loop?',
+            'p1' => "A **Loop** repeats a block of code multiple times automatically while a condition holds true or across items in a collection (`for` and `while` loops).",
+            'p2' => "* **Example:**\n```python\nfor i in range(1, 4):\n    print(\"Step\", i)\n# Prints Step 1, Step 2, Step 3\n```"
+        ],
+        'class' => [
+            'subject' => 'Object-Oriented Programming',
+            'topic' => 'What is a Class?',
+            'p1' => "A **Class** is a reusable blueprint in Object-Oriented Programming that defines the properties (attributes) and behaviors (methods) shared by objects created from it.",
+            'p2' => "* **Example:**\n```java\nclass Car {\n    String brand = \"Toyota\";\n    void honk() { System.out.println(\"Beep!\"); }\n}\n```"
+        ],
+        'object' => [
+            'subject' => 'Object-Oriented Programming',
+            'topic' => 'What is an Object?',
+            'p1' => "An **Object** is a concrete runtime instance created from a class, holding its own specific attribute values in memory alongside methods to act on them.",
+            'p2' => "* **Example:**\n```java\nCar myCar = new Car();  // Object instance of Car\nmyCar.honk();           // Calls method -> Beep!\n```"
+        ],
+        'cloud' => [
+            'subject' => 'Cloud Computing',
+            'topic' => 'What is Cloud Computing?',
+            'p1' => "**Cloud Computing** delivers computing resources—servers, storage, databases, and AI APIs—on demand over the internet on a pay-as-you-go basis instead of owning physical hardware.",
+            'p2' => "* **Example:**\nHosting a web API on AWS EC2 / Google Cloud Run and storing uploaded images in Amazon S3 instead of a local desktop server."
+        ],
+        'server' => [
+            'subject' => 'Backend & Networking',
+            'topic' => 'What is a Server?',
+            'p1' => "A **Server** is a dedicated computer or program that listens for network requests from client apps (browsers, mobile phones) and responds with data, web pages, or API results.",
+            'p2' => "* **Example:**\nXAMPP's Apache/PHP server receives an HTTP request from your Android app (`login.php`), queries MySQL, and sends back JSON."
+        ],
+        'network' => [
+            'subject' => 'Computer Networks',
+            'topic' => 'What is a Computer Network?',
+            'p1' => "A **Computer Network** is a group of interconnected devices (phones, laptops, routers, servers) communicating over wired or wireless links using shared protocols like TCP/IP to exchange data.",
+            'p2' => "* **Example:**\nYour mobile phone connects to Wi-Fi, resolves a domain via DNS, and exchanges encrypted HTTPS packets with a backend server."
+        ],
+        'operating_system' => [
+            'subject' => 'Operating Systems',
+            'topic' => 'What is an Operating System?',
+            'p1' => "An **Operating System (OS)** is the core system software (like Linux, Windows, macOS, or Android) that manages hardware resources—CPU scheduling, RAM allocation, files, and I/O devices—for apps.",
+            'p2' => "* **Example:**\nWhen you open an app while playing music, the OS schedules CPU threads for both processes safely in separate virtual memory."
+        ],
+        'compiler' => [
+            'subject' => 'Programming Systems',
+            'topic' => 'What is a Compiler?',
+            'p1' => "A **Compiler** is a translator program that reads source code written in a high-level language (like C, C++, or Rust) and converts the entire program into fast machine-executable binary code before it runs.",
+            'p2' => "* **Example:**\n```bash\ngcc hello.c -o hello   # Compiles C source into executable binary\n./hello\n```"
+        ],
+        'quiz' => [
+            'subject' => 'Assessment & Practice',
+            'topic' => 'What is a Quiz?',
+            'p1' => "A **Quiz** is a short, focused assessment of multiple-choice or practical questions designed to test your understanding and reinforce memory through active recall.",
+            'p2' => "* **Example:**\nIn SYNAPSE, a 10-minute chapter quiz tests key concepts and automatically saves any missed questions to your **Mistake Vault** for quick review."
+        ],
+    ];
+    return $catalog;
+}
+
+function synapse_match_what_is_overview($question, $normQuery) {
+    $rawLower = strtolower(trim($question));
+    $techClean = strtolower(trim(preg_replace('/[^a-z0-9+#\/\s]/', ' ', $rawLower)));
+    $techClean = preg_replace('/\s+/', ' ', $techClean);
+    $techClean = preg_replace('/^what i\s+(?!(?:am|do|did|have|had|need|want|can|could|should|will|would|like|think|feel)\b)/', 'what is ', $techClean);
+
+    if (in_array($techClean, ['what is anything', 'what is something', 'anything', 'what is it', 'tell me anything'], true)) {
+        return [
+            'p1' => "Name any topic, programming language, or concept—like Python, SQL Joins, Binary Search, or Cloud Computing—and I'll give you a crisp definition and example!",
+            'p2' => '',
+            'subject' => null,
+            'chapter' => null,
+            'topic' => null
+        ];
+    }
+
+    // Exclude creator trivia ("who created java"), comparisons ("java vs kotlin"), multi-topic deep questions
+    if (strpos($normQuery, 'who ') !== false || strpos($normQuery, ' vs ') !== false ||
+        strpos($normQuery, 'versus') !== false || strpos($normQuery, 'difference between') !== false ||
+        strpos($normQuery, 'print ') !== false) {
+        return null;
+    }
+    if (preg_match('/\b(?:mutability|memory model|gil|pointer|pointers|inner join|left join|normalization|1nf|2nf|3nf|bcnf|overloading|overriding|stateflow|sharedflow)\b/', $normQuery)) {
+        return null;
+    }
+
+    $candidate = null;
+    if (preg_match('/^(?:please\s+|can you tell me\s+|tell me\s+)?(?:what\s+(?:is|are)|define|explain|meaning\s+of|tell\s+me\s+about|overview\s+of|intro(?:duction)?\s+(?:to|of))\s+(?:an?\s+|the\s+)?(.+?)(?:\s+(?:language|programming\s+language|programming|coding|lang|concept|in\s+short|shortly|briefly|with\s+(?:an?\s+)?example|sample|program|code))*\s*\??$/', $techClean, $m)) {
+        $candidate = trim($m[1]);
+    } else {
+        // Also handle standalone language queries like "java", "kotlin", "c++", "c programming"
+        $trimmedSelf = preg_replace('/\s+(?:language|programming\s+language|programming|lang|overview|basics|introduction|intro|basic\s+program|sample\s+program)$/', '', $techClean);
+        $candidate = trim($trimmedSelf);
+    }
+    if (empty($candidate)) return null;
+
+    $aliases = [
+        'java' => 'java',
+        'python' => 'python', 'py' => 'python',
+        'kotlin' => 'kotlin', 'kt' => 'kotlin',
+        'c' => 'c',
+        'c++' => 'cpp', 'cpp' => 'cpp', 'c plus plus' => 'cpp',
+        'c#' => 'csharp', 'c sharp' => 'csharp', 'csharp' => 'csharp',
+        'javascript' => 'javascript', 'js' => 'javascript',
+        'typescript' => 'typescript', 'ts' => 'typescript',
+        'dart' => 'dart', 'flutter' => 'dart',
+        'go' => 'go', 'golang' => 'go',
+        'rust' => 'rust',
+        'swift' => 'swift',
+        'php' => 'php',
+        'sql' => 'sql', 'sql database' => 'sql',
+        'html' => 'html', 'html5' => 'html',
+        'css' => 'css', 'css3' => 'css',
+        'html/css' => 'html_css', 'html css' => 'html_css', 'html and css' => 'html_css',
+        'react' => 'react', 'reactjs' => 'react', 'react js' => 'react',
+        'recursion' => 'recursion', 'recursive function' => 'recursion',
+        'api' => 'api', 'rest api' => 'api', 'restful api' => 'api', 'apis' => 'api',
+        'oop' => 'oop', 'oops' => 'oop', 'object oriented programming' => 'oop',
+        'dsa' => 'dsa', 'data structures' => 'dsa', 'data structure' => 'dsa', 'data structures and algorithms' => 'dsa',
+        'git' => 'git',
+        'json' => 'json',
+        'http' => 'http', 'https' => 'http',
+        'binary search' => 'binary_search',
+        'stack' => 'stack',
+        'queue' => 'queue',
+        'linked list' => 'linked_list',
+        'ml' => 'machine_learning', 'machine learning' => 'machine_learning',
+        'data' => 'data', 'raw data' => 'data',
+        'database' => 'database', 'databases' => 'database',
+        'dbms' => 'dbms', 'rdbms' => 'dbms',
+        'types of statements' => 'types_of_statements', 'statement types' => 'types_of_statements', 'statements' => 'types_of_statements',
+        'algorithm' => 'algorithm', 'algorithms' => 'algorithm',
+        'variable' => 'variable', 'variables' => 'variable',
+        'array' => 'array', 'arrays' => 'array',
+        'string' => 'string', 'strings' => 'string',
+        'function' => 'function', 'functions' => 'function', 'method' => 'function',
+        'loop' => 'loop', 'loops' => 'loop',
+        'class' => 'class', 'classes' => 'class',
+        'object' => 'object', 'objects' => 'object',
+        'cloud' => 'cloud', 'cloud computing' => 'cloud',
+        'server' => 'server', 'web server' => 'server',
+        'network' => 'network', 'computer network' => 'network', 'networking' => 'network',
+        'operating system' => 'operating_system', 'operating systems' => 'operating_system', 'os' => 'operating_system',
+        'compiler' => 'compiler',
+        'quiz' => 'quiz',
+    ];
+
+    $key = $aliases[$candidate] ?? null;
+    if ($key === null) return null;
+    $catalog = synapse_get_concept_overview_catalog();
+    if (!isset($catalog[$key])) return null;
+    $entry = $catalog[$key];
+    return [
+        'p1' => $entry['p1'],
+        'p2' => $entry['p2'],
+        'subject' => $entry['subject'],
+        'chapter' => null,
+        'topic' => $entry['topic']
+    ];
 }
 
 function getConversationalIntentReply($question, $normQuery, $cleanWords, $preferredName = '', $history = [], $availableSubjects = []) {
@@ -244,9 +1147,9 @@ function getConversationalIntentReply($question, $normQuery, $cleanWords, $prefe
     }
 
     // 2D. Casual Greetings & Slang
-    if (in_array($normQuery, ['hi', 'hello', 'hey', 'sup', 'yo', 'vanakkam', 'namaste'], true) ||
-        (count($cleanWords) <= 2 && in_array($normQuery, ['hey there', 'hi there', 'hello there', 'whats up', 'what s up']))) {
-        return "Hey there{$nameFriendly}! Great to connect with you. How is your day going, and what can I help you explore or learn today?";
+    if (preg_match('/^(?:hi+|hey+|he+y+|he+l+o+|yo+|su+p+|vanakkam|namaste|gm|gn|good\s+(?:morning|afternoon|evening|night)|how\s+are\s+you|whats\s+up|what\s+s\s+up|bro+|thala+)(?:\s+(?:there|synapse|ai|bro|thala))?$/i', trim($normQuery)) ||
+        (count($cleanWords) <= 2 && in_array($normQuery, ['hey there', 'hi there', 'hello there', 'whats up', 'what s up'], true))) {
+        return "Hey{$nameFriendly}! 👋 I'm doing great and ready to help—what would you like to study, code, or chat about today?";
     }
 
     // 2E. Casual affirmations & slang
@@ -365,7 +1268,7 @@ function getConversationalIntentReply($question, $normQuery, $cleanWords, $prefe
     }
 
     if ((strpos($normQuery, 'factorial') !== false && (strpos($normQuery, 'code') !== false || strpos($normQuery, 'python') !== false || strpos($normQuery, 'how to') !== false || strpos($normQuery, 'program') !== false)) || $normQuery === 'factorial') {
-        return "Here is how to compute factorial in Python:\n\n```python\ndef factorial(n: int) -> int:\n    if n < 0:\n        raise ValueError(\"Factorial is not defined for negative numbers.\")\n    result = 1\n    for i in range(2, n + 1):\n        result *= i\n    return result\n\nprint(factorial(5))  # Output: 120\n```\n\nThis iterative implementation runs in $O(N)$ time with $O(1)$ space complexity.";
+        return "Here is how to compute factorial in Python:\n\n```python\ndef factorial(n: int) -> int:\n    if n < 0:\n        raise ValueError(\"Factorial is not defined for negative numbers.\")\n    result = 1\n    for i in range(2, n + 1):\n        result *= i\n    return result\n\nprint(factorial(5))  # Output: 120\n```\n\nThis iterative implementation runs in O(N)$ time with O(1)$ space complexity.";
     }
 
     // =========================================================================
@@ -467,7 +1370,7 @@ function getConversationalIntentReply($question, $normQuery, $cleanWords, $prefe
             return "Studying **SQL & Database Management** delivers 3 critical advantages:\n\n1. **Universal Backend Requirement:** Relational databases store the data of nearly every enterprise application.\n2. **Core Placement Focus:** Technical rounds consistently test JOINs, GROUP BY, aggregations, and query optimization.\n3. **Data Integrity (ACID):** Teaches you how transactions, indexing, and normalization maintain enterprise-grade reliability.";
         }
         if (strpos($normQuery, 'dsa') !== false || strpos($normQuery, 'algorithm') !== false || strpos($normQuery, 'data structure') !== false) {
-            return "Mastering **Data Structures & Algorithms (DSA)** provides 3 core benefits:\n\n1. **Benchmark for Product Companies:** FAANG/MAANG and high-package tech firms evaluate candidates primarily on DSA whiteboard problem solving.\n2. **Time & Space Optimization:** Equips you to analyze algorithmic complexity ($O(1)$ to $O(N^2)$) and write scalable code.\n3. **Structured Problem Solving:** Teaches how to choose the right data structure (HashMaps, Trees, Graphs, Heaps) for real-world engineering bottlenecks.";
+            return "Mastering **Data Structures & Algorithms (DSA)** provides 3 core benefits:\n\n1. **Benchmark for Product Companies:** FAANG/MAANG and high-package tech firms evaluate candidates primarily on DSA whiteboard problem solving.\n2. **Time & Space Optimization:** Equips you to analyze algorithmic complexity (O(1)$ to O(N^2)$) and write scalable code.\n3. **Structured Problem Solving:** Teaches how to choose the right data structure (HashMaps, Trees, Graphs, Heaps) for real-world engineering bottlenecks.";
         }
         if (strpos($normQuery, 'ai') !== false || strpos($normQuery, 'machine learning') !== false || strpos($normQuery, 'llm') !== false) {
             return "Studying **AI & Emerging Technologies** delivers 3 cutting-edge advantages:\n\n1. **Future-Proof Skillset:** Prepares you for modern AI engineering, LLMs, fine-tuning, and RAG architectures.\n2. **Hands-On Application Building:** Learn to build intelligent systems, vector databases, and semantic search agents.\n3. **Competitive Edge:** Differentiates your resume in campus placements with modern full-stack AI skills.";
@@ -615,16 +1518,230 @@ try {
     $consecutiveUnclear = intval($input['consecutive_unclear'] ?? $_GET['consecutive_unclear'] ?? 0);
 
     $typoMap = [
-        'pyhon' => 'python', 'pyhton' => 'python', 'pythn' => 'python', 'phyton' => 'python', 'pthon' => 'python',
+        'pyhon' => 'python', 'pyhton' => 'python', 'pythn' => 'python', 'phyton' => 'python', 'pthon' => 'python', 'pytohn' => 'python',
+        'jvaa' => 'java', 'jaav' => 'java', 'kotln' => 'kotlin', 'kotin' => 'kotlin',
+        'javascrpt' => 'javascript', 'typscript' => 'typescript',
         'codding' => 'coding', 'cooding' => 'coding', 'progamming' => 'programming', 'programing' => 'programming',
-        'algoritm' => 'algorithm', 'algorthm' => 'algorithm', 'recusion' => 'recursion', 'recurssion' => 'recursion',
+        'progam' => 'program', 'languge' => 'language', 'langauge' => 'language',
+        'explian' => 'explain', 'explnation' => 'explanation', 'introdution' => 'introduction',
+        'algoritm' => 'algorithm', 'algorthm' => 'algorithm', 'recusion' => 'recursion', 'recurssion' => 'recursion', 'recusrion' => 'recursion',
         'funtion' => 'function', 'funciton' => 'function', 'stucture' => 'structure', 'dictonary' => 'dictionary',
-        'lopp' => 'loop', 'looop' => 'loop', 'interv' => 'interview', 'placment' => 'placement'
+        'lopp' => 'loop', 'looop' => 'loop', 'interv' => 'interview', 'placment' => 'placement',
+        'reqd' => 'read', 'intersting' => 'interesting', 'conecpt' => 'concept', 'concpt' => 'concept'
     ];
     $rawNorm = strtolower(trim(preg_replace('/[^a-zA-Z0-9\s]/', ' ', $question)));
     $rawWords = array_values(array_filter(preg_split('/\s+/', $rawNorm)));
     $cleanWords = array_map(function($w) use ($typoMap) { return $typoMap[$w] ?? $w; }, $rawWords);
     $normQuery = implode(' ', $cleanWords);
+    $normQuery = preg_replace('/\b(start|go)\s+form\s+scratch\b/', '$1 from scratch', $normQuery);
+    if (!preg_match('/^what i\s+(?:am|do|did|have|had|need|want|can|could|should|will|would|like|think|feel)\b/', $normQuery)) {
+        $normQuery = preg_replace('/^what i\s+/', 'what is ', $normQuery);
+    }
+
+    // If user says "I asked you" / "answer me", recover the prior user question cleanly
+    if (synapse_is_reask_query($normQuery)) {
+        $prevQ = synapse_extract_previous_user_question($history);
+        if ($prevQ !== '') {
+            $question = $prevQ;
+            $rawNorm = strtolower(trim(preg_replace('/[^a-zA-Z0-9\s]/', ' ', $question)));
+            $rawWords = array_values(array_filter(preg_split('/\s+/', $rawNorm)));
+            $cleanWords = array_map(function($w) use ($typoMap) { return $typoMap[$w] ?? $w; }, $rawWords);
+            $normQuery = implode(' ', $cleanWords);
+        }
+    }
+
+    // =========================================================================
+    // ZERO-KEY LIVE LLM PRIMARY ENGINE (NO LOCAL TEMPLATE / KEYWORD OVERRIDES)
+    // Sends EVERY user message + last 8 conversation turns directly to Pollinations
+    // =========================================================================
+    $liveReply = callConversationalLLM($question, $history, $preferredName, $availableSubjects);
+    if (!empty($liveReply) && stripos($liveReply, "i'm right here with you") === false) {
+        echo json_encode([
+            'status' => 'success',
+            'success' => true,
+            'reply' => $liveReply,
+            'data' => [
+                'question' => $question,
+                'reply' => $liveReply,
+                'paragraph1' => $liveReply,
+                'paragraph2' => '',
+                'answer' => $liveReply,
+                'matched_subject' => null,
+                'matched_chapter' => null,
+                'matched_topic' => null,
+                'confidence_score' => 99.0,
+                'tutor_name' => 'SYNAPSE AI',
+                'created_at' => date('Y-m-d H:i:s')
+            ]
+        ]);
+        exit();
+    }
+
+    // Emergency Offline/Rate-Limit Emotional & Tanglish Empathy Handler
+    $emotionalReply = synapse_match_emotional_or_casual($normQuery, $preferredName);
+    if ($emotionalReply !== null) {
+        echo json_encode([
+            'status' => 'success',
+            'success' => true,
+            'reply' => $emotionalReply,
+            'data' => [
+                'question' => $question,
+                'reply' => $emotionalReply,
+                'paragraph1' => $emotionalReply,
+                'paragraph2' => '',
+                'answer' => $emotionalReply,
+                'matched_subject' => null,
+                'matched_chapter' => null,
+                'matched_topic' => null,
+                'confidence_score' => 100.0,
+                'tutor_name' => 'SYNAPSE AI',
+                'created_at' => date('Y-m-d H:i:s')
+            ]
+        ]);
+        exit();
+    }
+
+    // Emergency Offline/Rate-Limit Math Evaluator (Runs before topic/concept fallbacks)
+    $mathReply = synapse_evaluate_math_query($question);
+    if ($mathReply !== null) {
+        echo json_encode([
+            'status' => 'success',
+            'success' => true,
+            'reply' => $mathReply,
+            'data' => [
+                'question' => $question,
+                'reply' => $mathReply,
+                'paragraph1' => $mathReply,
+                'paragraph2' => '',
+                'answer' => $mathReply,
+                'matched_subject' => 'Mathematics',
+                'matched_chapter' => null,
+                'matched_topic' => 'Arithmetic Calculation',
+                'confidence_score' => 100.0,
+                'tutor_name' => 'SYNAPSE AI',
+                'created_at' => date('Y-m-d H:i:s')
+            ]
+        ]);
+        exit();
+    }
+
+    // Emergency Offline/Rate-Limit Score Sharing & Gibberish Handler
+    $scoreOrGibberishReply = synapse_match_score_or_gibberish($question, $normQuery);
+    if ($scoreOrGibberishReply !== null) {
+        echo json_encode([
+            'status' => 'success',
+            'success' => true,
+            'reply' => $scoreOrGibberishReply,
+            'data' => [
+                'question' => $question,
+                'reply' => $scoreOrGibberishReply,
+                'paragraph1' => $scoreOrGibberishReply,
+                'paragraph2' => '',
+                'answer' => $scoreOrGibberishReply,
+                'matched_subject' => null,
+                'matched_chapter' => null,
+                'matched_topic' => null,
+                'confidence_score' => 98.0,
+                'tutor_name' => 'SYNAPSE AI',
+                'created_at' => date('Y-m-d H:i:s')
+            ]
+        ]);
+        exit();
+    }
+
+    // Emergency Offline/Rate-Limit Interesting Concept Handler
+    $interestingReply = synapse_match_interesting_concept($normQuery);
+    if ($interestingReply !== null) {
+        echo json_encode([
+            'status' => 'success',
+            'success' => true,
+            'reply' => $interestingReply['reply'],
+            'data' => [
+                'question' => $question,
+                'reply' => $interestingReply['reply'],
+                'paragraph1' => $interestingReply['reply'],
+                'paragraph2' => '',
+                'answer' => $interestingReply['reply'],
+                'matched_subject' => $interestingReply['subject'],
+                'matched_chapter' => 'Interesting Concept',
+                'matched_topic' => $interestingReply['topic'],
+                'confidence_score' => 98.0,
+                'tutor_name' => 'SYNAPSE AI',
+                'created_at' => date('Y-m-d H:i:s')
+            ]
+        ]);
+        exit();
+    }
+
+    // Emergency Offline/Rate-Limit How-To Roadmap Handler (Before Step fallback)
+    $howToReply = synapse_match_how_to_guide($normQuery);
+    if ($howToReply !== null) {
+        $full = trim($howToReply['p1'] . (!empty($howToReply['p2']) ? "\n\n" . $howToReply['p2'] : ''));
+        echo json_encode([
+            'status' => 'success',
+            'success' => true,
+            'reply' => $full,
+            'data' => [
+                'question' => $question,
+                'reply' => $full,
+                'paragraph1' => $full,
+                'paragraph2' => '',
+                'answer' => $full,
+                'matched_subject' => $howToReply['subject'],
+                'matched_chapter' => 'Practical Guide',
+                'matched_topic' => $howToReply['topic'],
+                'confidence_score' => 98.0,
+                'tutor_name' => 'SYNAPSE AI',
+                'created_at' => date('Y-m-d H:i:s')
+            ]
+        ]);
+        exit();
+    }
+
+    // Emergency Offline/Rate-Limit Progressive Step & Random Subject Handler
+    if (preg_match('/\bstep\s*([1-4]|one|two|three|four)\b|\b(?:start|go)\s+from\s+scratch\b|\bstart\s+c(?:\s+programming)?\b|\b(?:want\s+(?:to\s+)?study|study\s+about|start\s+learning|teach\s+me|learn)\s+(?:about\s+)?(python|c\s+programming|c|java|kotlin|sql)\b|\brandom\s+subjects?\b/i', $normQuery, $pm)) {
+        $stepWord = strtolower($pm[1] ?? '1');
+        $stepNum = ($stepWord === '2' || $stepWord === 'two') ? 2 : (($stepWord === '3' || $stepWord === 'three') ? 3 : (($stepWord === '4' || $stepWord === 'four') ? 4 : 1));
+        $explicitSubj = strtolower(trim($pm[2] ?? ''));
+        $histSubj = match (true) {
+            $explicitSubj === 'python' => 'Python',
+            $explicitSubj === 'c' || $explicitSubj === 'c programming' => 'C Programming',
+            $explicitSubj === 'java' => 'Java',
+            $explicitSubj === 'kotlin' => 'Kotlin',
+            $explicitSubj === 'sql' => 'SQL',
+            default => synapse_detect_history_subject($history, $input['last_topic'] ?? '', $input['last_track'] ?? '')
+        };
+        if ($histSubj === '' && strpos($normQuery, 'random') !== false) {
+            $histSubj = 'C Programming';
+        } elseif ($histSubj === '' && preg_match('/\bstart\s+c\b/i', $normQuery)) {
+            $histSubj = 'C Programming';
+        }
+        if ($histSubj !== '') {
+            $stepReply = synapse_build_progressive_step_reply($histSubj, $stepNum);
+            if ($stepReply !== null) {
+                $full = trim($stepReply['p1'] . (!empty($stepReply['p2']) ? "\n\n" . $stepReply['p2'] : ''));
+                echo json_encode([
+                    'status' => 'success',
+                    'success' => true,
+                    'reply' => $full,
+                    'data' => [
+                        'question' => $question,
+                        'reply' => $full,
+                        'paragraph1' => $full,
+                        'paragraph2' => '',
+                        'answer' => $full,
+                        'matched_subject' => $stepReply['subject'],
+                        'matched_chapter' => "Step $stepNum",
+                        'matched_topic' => $stepReply['topic'],
+                        'confidence_score' => 95.0,
+                        'tutor_name' => 'SYNAPSE AI',
+                        'created_at' => date('Y-m-d H:i:s')
+                    ]
+                ]);
+                exit();
+            }
+        }
+    }
 
     // =========================================================================
     // STAGE 1: User Asking for Their Own Name ("say my name", "what is my name", "who am i")
@@ -864,6 +1981,90 @@ try {
     }
 
     // =========================================================================
+    // PRIMARY ENGINE: Live LLM Routing with Multi-Turn Conversation History
+    // =========================================================================
+    // Route directly to Live LLM (Gemini / Groq / OpenAI / Pollinations) AFTER local style/name state commands,
+    // so multi-turn follow-ups ("go from scratch", "any subject?", "what is data") always receive full context.
+    $isPureLocalPreferenceOrStyleCommand =
+        strpos($normQuery, 'no emoji') !== false ||
+        strpos($normQuery, 'dont use emoji') !== false ||
+        strpos($normQuery, 'no formula') !== false ||
+        strpos($normQuery, 'no example') !== false;
+
+    if (false && !$isPureLocalPreferenceOrStyleCommand) {
+        $primaryLlmResponse = null;
+        if (!empty($primaryLlmResponse) && stripos($primaryLlmResponse, "i'm right here with you") === false) {
+            echo json_encode([
+                'status' => 'success',
+                'success' => true,
+                'data' => [
+                    'question' => $question,
+                    'paragraph1' => $primaryLlmResponse,
+                    'paragraph2' => '',
+                    'answer' => $primaryLlmResponse,
+                    'matched_subject' => null,
+                    'matched_chapter' => null,
+                    'matched_topic' => null,
+                    'confidence_score' => 98.0,
+                    'tutor_name' => 'SYNAPSE AI',
+                    'created_at' => date('Y-m-d H:i:s')
+                ]
+            ]);
+            exit();
+        }
+    }
+
+    // =========================================================================
+    // OFFLINE FALLBACK CONTEXT HANDLERS (Only reached if Live LLM is unreachable)
+    // =========================================================================
+    if (preg_match('/^(?:any\s+subjects?|what\s+subjects?|which\s+subjects?|all\s+subjects?|custom\s+subjects?)\s*\??$/i', trim($normQuery)) ||
+        strpos($normQuery, 'any subject') !== false) {
+        $subjReply = "Yes! I can help you with C, Python, Java, Kotlin, SQL, DSA, AI, Aptitude, or any custom subject you create in the Learn tab.";
+        echo json_encode([
+            'status' => 'success',
+            'success' => true,
+            'data' => [
+                'question' => $question,
+                'paragraph1' => $subjReply,
+                'paragraph2' => '',
+                'answer' => $subjReply,
+                'matched_subject' => 'Subjects',
+                'matched_chapter' => null,
+                'matched_topic' => 'Available Subjects',
+                'confidence_score' => 98.0,
+                'tutor_name' => 'SYNAPSE AI',
+                'created_at' => date('Y-m-d H:i:s')
+            ]
+        ]);
+        exit();
+    }
+
+    if (preg_match('/\b(?:go\s+from\s+scratch|from\s+scratch|start\s+from\s+(?:the\s+)?basics?|from\s+basics?|start\s+from\s+beginning|teach\s+from\s+zero)\b/i', $normQuery)) {
+        $histSubj = synapse_detect_history_subject($history, $input['last_topic'] ?? '', $input['last_track'] ?? '');
+        $step1 = synapse_build_scratch_step1_reply($histSubj);
+        if ($step1 !== null) {
+            echo json_encode([
+                'status' => 'success',
+                'success' => true,
+                'data' => [
+                    'question' => $question,
+                    'paragraph1' => $step1['p1'],
+                    'paragraph2' => $step1['p2'],
+                    'answer' => $step1['p1'] . "\n\n" . $step1['p2'],
+                    'matched_subject' => $step1['subject'],
+                    'matched_chapter' => 'Basics · Step 1',
+                    'matched_topic' => $step1['topic'],
+                    'confidence_score' => 98.0,
+                    'is_follow_up' => true,
+                    'tutor_name' => 'SYNAPSE AI',
+                    'created_at' => date('Y-m-d H:i:s')
+                ]
+            ]);
+            exit();
+        }
+    }
+
+    // =========================================================================
     // STAGE 1.8: Natural Conversational Intent Engine (Feelings, Jokes, Small Talk, Direct Facts)
     // =========================================================================
     $convReply = getConversationalIntentReply($question, $normQuery, $cleanWords, $preferredName, $history, $availableSubjects);
@@ -1086,8 +2287,9 @@ try {
         'namaste' => "Namaste! 🙏 How can I help you with your placement prep today?"
     ];
 
+    $isQuestionStart = !empty($cleanWords) && in_array($cleanWords[0], ['what', 'who', 'how', 'why', 'when', 'where', 'which', 'explain', 'define'], true);
     foreach ($smallTalk as $key => $reply) {
-        if ($normQuery === $key || (count($cleanWords) <= 3 && strpos($normQuery, $key) !== false)) {
+        if ($normQuery === $key || (!$isQuestionStart && count($cleanWords) <= 3 && preg_match('/\b' . preg_quote($key, '/') . '\b/', $normQuery))) {
             echo json_encode([
                 'status' => 'success',
                 'success' => true,
@@ -1711,7 +2913,7 @@ try {
             'primaryKeywords' => ['sql joins', 'joins in sql', 'inner join vs left join', 'left join', 'right join', 'full join', 'cross join'],
             'secondaryKeywords' => ['join', 'on clause', 'relational algebra', 'cartesian product'],
             'crispDefinition' => 'A **SQL JOIN** combines columns from two or more tables based on a related column between them (typically primary and foreign keys). Common types are **INNER JOIN** (only matching rows), **LEFT JOIN** (all left rows + matching right rows), **RIGHT JOIN** (all right rows + matching left rows), and **FULL OUTER JOIN** (all rows from both).',
-            'keyPoints' => "• **INNER JOIN:** Returns records where the join predicate matches in both tables.\n• **LEFT (OUTER) JOIN:** Retains all rows from the left table; unmatched right columns return `NULL`.\n• **RIGHT (OUTER) JOIN:** Retains all rows from the right table; unmatched left columns return `NULL`.\n• **CROSS JOIN:** Produces the Cartesian product of all rows (\$M \\times \$N).",
+            'keyPoints' => "• **INNER JOIN:** Returns records where the join predicate matches in both tables.\n• **LEFT (OUTER) JOIN:** Retains all rows from the left table; unmatched right columns return `NULL`.\n• **RIGHT (OUTER) JOIN:** Retains all rows from the right table; unmatched left columns return `NULL`.\n• **CROSS JOIN:** Produces the Cartesian product of all rows (\$M \\times \N).",
             'codeExample' => "```sql\n-- INNER JOIN\nSELECT s.full_name, d.dept_name\nFROM students s\nINNER JOIN departments d ON s.dept_id = d.dept_id;\n```",
             'comparison' => null
         ],
@@ -1806,7 +3008,7 @@ try {
             'topic' => 'Generators & Iterators (yield vs return)',
             'primaryKeywords' => ['generator', 'generators', 'yield', 'yield vs return', 'iterator', 'iterators'],
             'secondaryKeywords' => ['__iter__', '__next__', 'lazy evaluation', 'memory efficient'],
-            'crispDefinition' => 'A **Generator** is a special Python function that produces an iterator sequence using the `yield` statement. Unlike `return`, which terminates execution and dumps all values into memory at once, `yield` pauses the function state, yielding values lazily on-demand with $O(1)$ memory consumption.',
+            'crispDefinition' => 'A **Generator** is a special Python function that produces an iterator sequence using the `yield` statement. Unlike `return`, which terminates execution and dumps all values into memory at once, `yield` pauses the function state, yielding values lazily on-demand with O(1)$ memory consumption.',
             'keyPoints' => "• **Lazy Evaluation:** Computes next item only when requested.\n• **Memory Efficiency:** Streaming millions of items uses mere bytes of RAM.\n• **State Preservation:** Local variables frozen between yields.",
             'codeExample' => "```python\ndef count_up(n):\n    i = 1\n    while i <= n:\n        yield i\n        i += 1\n```",
             'comparison' => null
@@ -1923,8 +3125,9 @@ try {
             $p2 = "* **Practical Code / Query Comparison:**\n{$bestDeepEntry['codeExample']}";
             $fullAnswer = $p1 . "\n\n" . $p2;
         } else {
-            $p1 = "* **Concept & Definition** ({$bestDeepEntry['subject']} · {$bestDeepEntry['topic']})\n{$bestDeepEntry['crispDefinition']}";
-            $p2 = "* **Core Principle & Formula:**\n{$bestDeepEntry['keyPoints']}\n\n* **Practical Example & Code Snippet:**\n{$bestDeepEntry['codeExample']}\n\n* **Placement Interview Tip & Takeaway:**\nHigh-yield placement interview topic: master syntax invariants, algorithmic time/space bounds, and real-world failure modes.";
+            $p1 = $bestDeepEntry['crispDefinition'];
+            $exPart = !empty($bestDeepEntry['codeExample']) ? $bestDeepEntry['codeExample'] . "\n\n" : "";
+            $p2 = $exPart . "Would you like to start from the basics (variables & data types), see another example, or take a quick {$bestDeepEntry['subject']} quiz?";
             $fullAnswer = $p1 . "\n\n" . $p2;
         }
 
@@ -2270,25 +3473,9 @@ try {
             'topic' => 'LLM (Large Language Model) Overview'
         ];
     }
-    // 6. What is SQL
-    elseif (in_array($normQuery, ['what is sql', 'what is sql language', 'what is sql database', 'explain sql', 'what sql', 'tell me about sql', 'sql overview'], true)) {
-        $directMatch = [
-            'p1' => "* **What is SQL?**\n**Structured Query Language (SQL)** is the standard declarative programming language used to manage, query, and manipulate data in Relational Database Management Systems (RDBMS).\n\nUnlike procedural languages, SQL is **declarative**: you specify *what* records you require (`SELECT ... FROM ... WHERE ...`), and the database query engine optimizes the underlying physical retrieval execution plan.",
-            'p2' => "* **Key Placement Topics in SQL:**\n• **Joins:** `INNER JOIN`, `LEFT JOIN`, `FULL OUTER JOIN`, `CROSS JOIN`\n• **Aggregation & Filtering:** `GROUP BY`, `HAVING`, `WHERE` execution order\n• **Indexing & Performance:** B-Tree indexes, clustered vs non-clustered, query cost\n• **ACID Transactions:** Atomicity, Consistency, Isolation, Durability\n• **Normalization:** 1NF, 2NF, 3NF, BCNF",
-            'subject' => 'SQL & Database Management',
-            'chapter' => 'SQL Fundamentals',
-            'topic' => 'SQL Architecture & Core Concepts'
-        ];
-    }
-    // 7. What is Python
-    elseif (in_array($normQuery, ['what is python', 'what is python language', 'what is python programming', 'explain python', 'what python', 'tell me about python', 'python overview'], true)) {
-        $directMatch = [
-            'p1' => "* **What is Python?**\n**Python** is a high-level, general-purpose, interpreted programming language designed with an emphasis on code readability and developer velocity.\n\nIt natively supports multiple programming paradigms including Object-Oriented, Functional, and Procedural styles. It powers modern industry workflows across Data Science, Machine Learning, Backend Web Services (FastAPI, Django), and Cloud Automation.",
-            'p2' => "* **Key Placement Topics in Python:**\n• **Memory Model & Mutability:** Immutable types (`int`, `str`, `tuple`) vs mutable types (`list`, `dict`, `set`)\n• **Concurrency & GIL:** Global Interpreter Lock implications on multithreading vs multiprocessing\n• **Advanced Idioms:** List/Dict comprehensions, generators (`yield`), decorators (`@`)\n• **Data Structures & Complexity:** Hash map lookup $O(1)$, Timsort algorithm $O(N \log N)$",
-            'subject' => 'Python & Coding Logic',
-            'chapter' => 'Python Fundamentals',
-            'topic' => 'Python Language Overview & Core Concepts'
-        ];
+    // 6. Universal "What is <Language / CS Concept>" -> Crisp Definition + Small Example ONLY
+    elseif (($universalMatch = synapse_match_what_is_overview($question, $normQuery)) !== null) {
+        $directMatch = $universalMatch;
     }
     // 8. What is AI
     elseif (in_array($normQuery, ['what is ai', 'what is artificial intelligence', 'explain ai', 'tell me about ai', 'define ai', 'what is ai in computer science'], true)) {
@@ -2315,7 +3502,7 @@ try {
         $cleanQuery === 'what is database' || $cleanQuery === 'what is dbms' || $cleanQuery === 'what is rdbms') {
         $directMatch = [
             'p1' => "* **Database, DBMS, and RDBMS Definitions:**\n\n• **Database:** An organized, persistent electronic collection of structured information or data.\n• **DBMS (Database Management System):** Software that interacts with end users, applications, and the database itself to capture, query, and manage data (e.g., file systems, XML databases).\n• **RDBMS (Relational DBMS):** An advanced DBMS based on Edgar Codd's relational model where data is structured into tables (relations) with rows (tuples) and columns (attributes), enforcing integrity constraints and ACID transactions (e.g., PostgreSQL, MySQL, Oracle).",
-            'p2' => "* **Core Placement Pillars of RDBMS:**\n• **Primary Key & Foreign Key:** Enforce entity and referential integrity across related tables.\n• **ACID Compliance:** Ensures enterprise transactions remain atomic, consistent, isolated, and durable.\n• **Indexing (B-Tree):** Reduces query search time from $O(N)$ full table scan to $O(\log N)$ index seek.",
+            'p2' => "* **Core Placement Pillars of RDBMS:**\n• **Primary Key & Foreign Key:** Enforce entity and referential integrity across related tables.\n• **ACID Compliance:** Ensures enterprise transactions remain atomic, consistent, isolated, and durable.\n• **Indexing (B-Tree):** Reduces query search time from O(N)$ full table scan to O(log N)$ index seek.",
             'subject' => 'SQL & Database Management',
             'chapter' => 'Database Concepts',
             'topic' => 'Database & RDBMS Fundamentals'
@@ -2325,7 +3512,7 @@ try {
     // 11a. List vs Tuple
     elseif (strpos($cleanQuery, 'list') !== false && strpos($cleanQuery, 'tuple') !== false && (strpos($cleanQuery, 'vs') !== false || strpos($cleanQuery, 'versus') !== false || strpos($cleanQuery, 'difference') !== false || strpos($cleanQuery, 'compare') !== false || strpos($cleanQuery, 'and') !== false)) {
         $directMatch = [
-            'p1' => "* **List vs. Tuple Comparison (Python):**\n\n• **Mutability:** Lists are **mutable** (elements can be added, removed, or modified in place); Tuples are **immutable** (once instantiated, elements cannot be modified).\n• **Syntax:** Lists use square brackets `[1, 2, 3]`; Tuples use parentheses `(1, 2, 3)`.\n• **Memory & Speed:** Tuples allocate a single fixed memory block and are faster to construct and iterate over; Lists allocate extra capacity to support dynamic amortized $O(1)$ append operations.\n• **Dictionary Keys:** Tuples can serve as dictionary keys or set elements (if all elements are hashable); Lists can **never** be dictionary keys because mutable types are unhashable.",
+            'p1' => "* **List vs. Tuple Comparison (Python):**\n\n• **Mutability:** Lists are **mutable** (elements can be added, removed, or modified in place); Tuples are **immutable** (once instantiated, elements cannot be modified).\n• **Syntax:** Lists use square brackets `[1, 2, 3]`; Tuples use parentheses `(1, 2, 3)`.\n• **Memory & Speed:** Tuples allocate a single fixed memory block and are faster to construct and iterate over; Lists allocate extra capacity to support dynamic amortized O(1)$ append operations.\n• **Dictionary Keys:** Tuples can serve as dictionary keys or set elements (if all elements are hashable); Lists can **never** be dictionary keys because mutable types are unhashable.",
             'p2' => "* **Placement Interview Tip:**\nUse a tuple for fixed records or heterogeneous data (e.g. `(latitude, longitude)` or database rows). Use a list for collections of homogeneous items that grow or shrink dynamically.",
             'subject' => 'Python & Coding Logic',
             'chapter' => 'Python Data Structures',
@@ -2477,8 +3664,8 @@ try {
     // 12a. Reverse a string
     elseif (strpos($cleanQuery, 'reverse') !== false && (strpos($cleanQuery, 'string') !== false || strpos($cleanQuery, 'str') !== false)) {
         $directMatch = [
-            'p1' => "* **How to Reverse a String in Python:**\n\n**Approach 1: Extended Slicing (Most Pythonic - $O(N)$ Time, $O(N)$ Space):**\n```python\ndef reverse_string(s: str) -> str:\n    return s[::-1]\n\nprint(reverse_string(\"placement\"))  # Output: tnemecalp\n```\n\n**Approach 2: Two-Pointer Technique (Mutable Character Array - $O(N)$ Time, $O(1)$ Auxiliary Space):**\n```python\ndef reverse_two_pointer(s: str) -> str:\n    chars = list(s)\n    left, right = 0, len(chars) - 1\n    while left < right:\n        chars[left], chars[right] = chars[right], chars[left]\n        left += 1\n        right -= 1\n    return \"\".join(chars)\n```",
-            'p2' => "* **Placement Interview Tip:**\nBecause Python strings are strictly immutable, slicing `s[::-1]` creates a new string object in memory. If an interviewer asks to reverse a string in-place with $O(1)$ extra memory, convert to a `list` and use two pointers.",
+            'p1' => "* **How to Reverse a String in Python:**\n\n**Approach 1: Extended Slicing (Most Pythonic - O(N)$ Time, O(N)$ Space):**\n```python\ndef reverse_string(s: str) -> str:\n    return s[::-1]\n\nprint(reverse_string(\"placement\"))  # Output: tnemecalp\n```\n\n**Approach 2: Two-Pointer Technique (Mutable Character Array - O(N)$ Time, O(1)$ Auxiliary Space):**\n```python\ndef reverse_two_pointer(s: str) -> str:\n    chars = list(s)\n    left, right = 0, len(chars) - 1\n    while left < right:\n        chars[left], chars[right] = chars[right], chars[left]\n        left += 1\n        right -= 1\n    return \"\".join(chars)\n```",
+            'p2' => "* **Placement Interview Tip:**\nBecause Python strings are strictly immutable, slicing `s[::-1]` creates a new string object in memory. If an interviewer asks to reverse a string in-place with O(1)$ extra memory, convert to a `list` and use two pointers.",
             'subject' => 'Python & Coding Logic',
             'chapter' => 'Python Strings & Algorithms',
             'topic' => 'Reverse a String'
@@ -2498,7 +3685,7 @@ try {
     elseif (strpos($cleanQuery, 'palindrome') !== false) {
         $directMatch = [
             'p1' => "* **Check Palindrome (Python):**\n\n```python\ndef is_palindrome(s: str) -> bool:\n    # Filter alphanumeric characters and convert to lowercase\n    clean = [c.lower() for c in s if c.isalnum()]\n    \n    left, right = 0, len(clean) - 1\n    while left < right:\n        if clean[left] != clean[right]:\n            return False\n        left += 1\n        right -= 1\n    return True\n\nprint(is_palindrome(\"A man, a plan, a canal: Panama\"))  # True\nprint(is_palindrome(\"race a car\"))  # False\n```",
-            'p2' => "* **Complexity & Edge Cases:**\n• **Time Complexity:** $O(N)$ where $N$ is the length of the string.\n• **Space Complexity:** $O(1)$ auxiliary space if checking characters directly with index pointers and `s[left].isalnum()`.\n• **Edge Cases:** Empty strings and single-character strings are valid palindromes.",
+            'p2' => "* **Complexity & Edge Cases:**\n• **Time Complexity:** O(N)$ where N$ is the length of the string.\n• **Space Complexity:** O(1)$ auxiliary space if checking characters directly with index pointers and `s[left].isalnum()`.\n• **Edge Cases:** Empty strings and single-character strings are valid palindromes.",
             'subject' => 'Python & Coding Logic',
             'chapter' => 'Two-Pointer Algorithms',
             'topic' => 'Palindrome Verification'
@@ -2507,8 +3694,8 @@ try {
     // 12d. Fibonacci
     elseif (strpos($cleanQuery, 'fibonacci') !== false) {
         $directMatch = [
-            'p1' => "* **Fibonacci Series in Python ($O(N)$ Time, $O(1)$ Space):**\n\n```python\ndef fibonacci_sequence(n: int) -> list[int]:\n    if n <= 0:\n        return []\n    if n == 1:\n        return [0]\n    \n    seq = [0, 1]\n    for _ in range(2, n):\n        seq.append(seq[-1] + seq[-2])\n    return seq\n\nprint(fibonacci_sequence(8))  # [0, 1, 1, 2, 3, 5, 8, 13]\n```",
-            'p2' => "* **Placement Interview Note:**\nNaive recursion `fib(n-1) + fib(n-2)` takes exponential $O(2^N)$ time due to repeated subproblem calculations. Explain Dynamic Programming (Memoization / Tabulation) to achieve $O(N)$ time, or Matrix Exponentiation for $O(\log N)$ time.",
+            'p1' => "* **Fibonacci Series in Python (O(N)$ Time, O(1)$ Space):**\n\n```python\ndef fibonacci_sequence(n: int) -> list[int]:\n    if n <= 0:\n        return []\n    if n == 1:\n        return [0]\n    \n    seq = [0, 1]\n    for _ in range(2, n):\n        seq.append(seq[-1] + seq[-2])\n    return seq\n\nprint(fibonacci_sequence(8))  # [0, 1, 1, 2, 3, 5, 8, 13]\n```",
+            'p2' => "* **Placement Interview Note:**\nNaive recursion `fib(n-1) + fib(n-2)` takes exponential $O(2^N)$ time due to repeated subproblem calculations. Explain Dynamic Programming (Memoization / Tabulation) to achieve O(N)$ time, or Matrix Exponentiation for O(log N)$ time.",
             'subject' => 'Python & Coding Logic',
             'chapter' => 'Algorithmic Problem Solving',
             'topic' => 'Fibonacci Sequence'
@@ -2558,90 +3745,89 @@ try {
 
     $bestChunk = null;
     $bestScore = 0.0;
+    $skipLooseRagForFollowUp = (
+        preg_match('/\b(?:from\s+scratch|basics?|any\s+subject|what\s+can\s+you|how\s+can\s+you)\b/i', $normQuery) === 1
+    );
 
-    foreach ($chunks as $chunk) {
-        $score = 0.0;
-        $matchedConceptTokens = 0;
+    if (!$skipLooseRagForFollowUp) {
+        foreach ($chunks as $chunk) {
+            $score = 0.0;
+            $matchedConceptTokens = 0;
 
-        $normTopic = strtolower($chunk['topic'] ?? '');
-        $normChapter = strtolower($chunk['chapter'] ?? '');
-        $normSubject = strtolower($chunk['subject'] ?? '');
-        $normDef = strtolower($chunk['definition'] ?? '');
-        $normContent = strtolower($chunk['content'] ?? '');
-        $normFormula = strtolower($chunk['formula'] ?? $chunk['formulaOrCoreRule'] ?? '');
+            $normTopic = strtolower($chunk['topic'] ?? '');
+            $normChapter = strtolower($chunk['chapter'] ?? '');
+            $normSubject = strtolower($chunk['subject'] ?? '');
+            $normDef = strtolower($chunk['definition'] ?? '');
+            $normContent = strtolower($chunk['content'] ?? '');
+            $normFormula = strtolower($chunk['formula'] ?? $chunk['formulaOrCoreRule'] ?? '');
 
-        $titleTokens = array_merge(synapse_tokenize($normChapter, $stopWords), synapse_tokenize($normTopic, $stopWords));
-        $titleStems = array_map('synapse_stem', $titleTokens);
+            $titleTokens = array_merge(synapse_tokenize($normChapter, $stopWords), synapse_tokenize($normTopic, $stopWords));
+            $titleStems = array_map('synapse_stem', $titleTokens);
 
-        $kwList = $chunk['keywords'] ?? [];
-        $kwPhrases = array_map('strtolower', $kwList);
-        $kwStems = [];
-        foreach ($kwPhrases as $kw) {
-            foreach (synapse_tokenize($kw, $stopWords) as $kt) {
-                $kwStems[] = synapse_stem($kt);
-            }
-        }
-
-        $bodyTokens = array_merge(
-            synapse_tokenize($normDef, $stopWords),
-            synapse_tokenize($normContent, $stopWords),
-            synapse_tokenize($normFormula, $stopWords)
-        );
-        $bodyStems = array_map('synapse_stem', $bodyTokens);
-
-        foreach ($conceptTokens as $ct) {
-            $cStem = synapse_stem($ct);
-            $tokenMatched = false;
-
-            if (in_array($ct, $titleTokens, true) || in_array($cStem, $titleStems, true) || strpos($normTopic, $ct) !== false || strpos($normChapter, $ct) !== false || strpos($normTopic, $cStem) !== false) {
-                $score += 15.0;
-                $tokenMatched = true;
+            $kwList = $chunk['keywords'] ?? [];
+            $kwPhrases = array_map('strtolower', $kwList);
+            $kwStems = [];
+            foreach ($kwPhrases as $kw) {
+                foreach (synapse_tokenize($kw, $stopWords) as $kt) {
+                    $kwStems[] = synapse_stem($kt);
+                }
             }
 
-            if (in_array($ct, $kwPhrases, true) || in_array($cStem, $kwPhrases, true) || in_array($cStem, $kwStems, true)) {
-                $score += 10.0;
-                $tokenMatched = true;
-            } else {
-                foreach ($kwPhrases as $kwp) {
-                    if (strpos($kwp, $ct) !== false || strpos($kwp, $cStem) !== false) {
-                        $score += 10.0;
-                        $tokenMatched = true;
+            $bodyTokens = array_merge(
+                synapse_tokenize($normDef, $stopWords),
+                synapse_tokenize($normContent, $stopWords),
+                synapse_tokenize($normFormula, $stopWords)
+            );
+            $bodyStems = array_map('synapse_stem', $bodyTokens);
+
+            foreach ($conceptTokens as $ct) {
+                if (strlen($ct) < 2) continue;
+                $cStem = synapse_stem($ct);
+                $tokenMatched = false;
+
+                // Strict whole-token / stem matching (prevents "go" matching "google")
+                if (in_array($ct, $titleTokens, true) || in_array($cStem, $titleStems, true)) {
+                    $score += 15.0;
+                    $tokenMatched = true;
+                }
+
+                if (in_array($ct, $kwPhrases, true) || in_array($cStem, $kwPhrases, true) || in_array($cStem, $kwStems, true)) {
+                    $score += 10.0;
+                    $tokenMatched = true;
+                }
+
+                if (in_array($ct, $bodyTokens, true) || in_array($cStem, $bodyStems, true)) {
+                    $score += 3.0;
+                    $tokenMatched = true;
+                }
+
+                if ($tokenMatched) {
+                    $matchedConceptTokens++;
+                }
+            }
+
+            foreach ($kwPhrases as $kw) {
+                if (strlen($kw) >= 4 && preg_match('/\b' . preg_quote($kw, '/') . '\b/i', $normQuery) && !in_array($kw, $genericSubjectWords, true)) {
+                    $score += 15.0;
+                    $matchedConceptTokens++;
+                }
+            }
+
+            if ($matchedConceptTokens > 0) {
+                $chunkSubjectStem = synapse_stem($normSubject);
+                foreach ($subjectTokens as $st) {
+                    $stStem = synapse_stem($st);
+                    if ($normSubject === $st || $chunkSubjectStem === $stStem || strpos($normSubject, $st) !== false) {
+                        $score += 1.0;
                         break;
                     }
                 }
             }
 
-            if (in_array($cStem, $bodyStems, true) || strpos($normDef, $ct) !== false || strpos($normContent, $ct) !== false || strpos($normDef, $cStem) !== false) {
-                $score += 3.0;
-                $tokenMatched = true;
+            if ($score > $bestScore) {
+                $bestScore = $score;
+                $bestChunk = $chunk;
             }
-
-            if ($tokenMatched) {
-                $matchedConceptTokens++;
-            }
-        }
-
-        foreach ($kwPhrases as $kw) {
-            if (strlen($kw) >= 4 && strpos($normQuery, $kw) !== false && !in_array($kw, $genericSubjectWords, true)) {
-                $score += 15.0;
-                $matchedConceptTokens++;
-            }
-        }
-
-        if ($matchedConceptTokens > 0) {
-            $chunkSubjectStem = synapse_stem($normSubject);
-            foreach ($subjectTokens as $st) {
-                $stStem = synapse_stem($st);
-                if ($normSubject === $st || $chunkSubjectStem === $stStem || strpos($normSubject, $st) !== false) {
-                    $score += 1.0;
-                    break;
-                }
-            }
-        }
-
-        if ($score > $bestScore) {
-            $bestScore = $score;
-            $bestChunk = $chunk;
         }
     }
 
@@ -2657,7 +3843,7 @@ try {
         strpos($normQuery, 'summarize') !== false
     );
 
-    if ($bestChunk !== null && $bestScore >= 12.0 && $normalizedScore >= 0.25) {
+    if ($bestChunk !== null && $bestScore >= 18.0 && $normalizedScore >= 0.45) {
         $subject = $bestChunk['subject'] ?? 'Placement Prep';
         $chapter = $bestChunk['chapter'] ?? $bestChunk['topic'] ?? '';
         $topic = $bestChunk['topic'] ?? $chapter;
@@ -2694,40 +3880,40 @@ try {
         $ePrefix = $useEmojis ? "💡 " : "* ";
 
         if ($isShort) {
-            $p1 = "* **Quick Summary: $topic** ($subject · $chapter)\n* **Concept:** $def";
+            $p1 = "$def";
             $p2Parts = [];
             if ($includeFormulas && !empty($formula)) {
-                $p2Parts[] = "* **Formula / Core Principle:** $formula";
+                $p2Parts[] = "$formula";
             }
             if ($includeExamples && !empty($example)) {
-                $p2Parts[] = "* **Key Example / Code:** $example";
+                $p2Parts[] = "$example";
             }
-            $p2Parts[] = "* **Placement Exam Focus & Takeaway:** High-yield technical interview topic—review key steps and definitions.";
-            $p2 = implode("\n", $p2Parts);
-            $fullAnswer = trim($p1 . "\n" . $p2);
-        } elseif ($isElaborated) {
-            $p1 = "{$bPrefix}**In-Depth Breakdown: $topic** ($subject · $chapter)\n\n**1. Theoretical Foundations & Mechanism:**\n$content\n\n**2. Real-Life Analogy:**\n$analogy" .
-                  ($includeFormulas && !empty($formula) ? "\n\n**3. Mathematical Formulations & Derivations:**\n$formula" : "");
-            $p2Parts = [];
-            if ($includeExamples && !empty($example)) {
-                $p2Parts[] = "**4. Practical Implementation & Code Snippet:**\n$example";
-            }
-            $p2Parts[] = "**5. Placement Interview Tip & Key Takeaway:**\n$interviewTip";
+            $p2Parts[] = "Would you like to go deeper into **$topic**, see another example, or take a quick **$subject** quiz?";
             $p2 = implode("\n\n", $p2Parts);
-            $fullAnswer = trim($p1 . "\n\n" . $p2);
+            $fullAnswer = trim($p1 . (empty($p2) ? "" : "\n\n" . $p2));
+        } elseif ($isElaborated) {
+            $p1 = "$content\n\n$analogy" .
+                  ($includeFormulas && !empty($formula) ? "\n\n$formula" : "");
+            $p2Parts = [];
+            if ($includeExamples && !empty($example)) {
+                $p2Parts[] = "$example";
+            }
+            $p2Parts[] = "Ready to try a quick **$subject** quiz on **$topic**, or want another example?";
+            $p2 = implode("\n\n", $p2Parts);
+            $fullAnswer = trim($p1 . (empty($p2) ? "" : "\n\n" . $p2));
         } else {
-            // Clean * bullet points, zero emojis by default
-            $p1 = "{$bPrefix}**Concept & Definition** ($subject · $topic)\n$def\n\n{$bPrefix}**Real-Life Analogy:**\n$analogy";
+            // Natural, conversational ChatGPT/Gemini-style explanation (no rigid textbook headers)
+            $p1 = "$def" . (!empty($analogy) ? "\n\n$analogy" : "");
             $p2Parts = [];
             if ($includeFormulas && !empty($formula)) {
-                $p2Parts[] = "{$fPrefix}**Formula / Core Principle:** $formula";
+                $p2Parts[] = "$formula";
             }
             if ($includeExamples && !empty($example)) {
-                $p2Parts[] = "{$ePrefix}**Key Example & Code Snippet:** $example";
+                $p2Parts[] = "$example";
             }
-            $p2Parts[] = "* **Placement Interview Tip & Takeaway:** $interviewTip";
-            $p2 = implode("\n", $p2Parts);
-            $fullAnswer = trim($p1 . (empty($p2) ? "" : "\n" . $p2));
+            $p2Parts[] = "Would you like to start from the basics, see another example, or take a quick **$subject** quiz?";
+            $p2 = implode("\n\n", $p2Parts);
+            $fullAnswer = trim($p1 . (empty($p2) ? "" : "\n\n" . $p2));
         }
 
         echo json_encode([
@@ -2749,21 +3935,26 @@ try {
         exit();
     }
 
-    // Conversational LLM Routing for Open-Domain / General Questions (Gemini / Groq / OpenAI)
-    $llmResponse = callConversationalLLM($question, $history, $preferredName, $availableSubjects);
-    if (!empty($llmResponse)) {
+    // Match all greeting variations cleanly if LLM was unavailable
+    $pureGreetingOnly = (bool)preg_match('/^(?:hi+|hey+|he+y+|he+l+o+|yo+|su+p+|vanakkam|namaste|gm|gn|bro+|thala+)$/i', trim($normQuery));
+    if ($pureGreetingOnly) {
+        $greetReply = !empty($preferredName)
+            ? "Hey $preferredName! 👋 I'm doing great and ready to help—what would you like to study, code, or chat about today?"
+            : "Hey! 👋 I'm doing great and ready to help—what would you like to study, code, or chat about today?";
         echo json_encode([
             'status' => 'success',
             'success' => true,
+            'reply' => $greetReply,
             'data' => [
                 'question' => $question,
-                'paragraph1' => $llmResponse,
+                'reply' => $greetReply,
+                'paragraph1' => $greetReply,
                 'paragraph2' => '',
-                'answer' => $llmResponse,
-                'matched_subject' => null,
-                'matched_chapter' => null,
-                'matched_topic' => null,
-                'confidence_score' => 95.0,
+                'answer' => $greetReply,
+                'matched_subject' => 'Conversational',
+                'matched_chapter' => 'Greeting',
+                'matched_topic' => 'Greeting',
+                'confidence_score' => 100.0,
                 'tutor_name' => 'SYNAPSE AI',
                 'created_at' => date('Y-m-d H:i:s')
             ]
@@ -2771,60 +3962,27 @@ try {
         exit();
     }
 
-    // Check if legitimate academic guidance question (Offline fallback without mad-libs)
-    $academicWords = ['python', 'coding', 'sql', 'database', 'rdbms', 'ai', 'tech', 'llm', 'rag', 'aptitude', 'placement', 'interview', 'study', 'quiz', 'notes'];
-    $isAcademic = false;
-    foreach ($academicWords as $aw) {
-        if (strpos($normQuery, $aw) !== false) {
-            $isAcademic = true;
-            break;
-        }
-    }
-
-    if ($isAcademic) {
-        $p1 = "I am here to guide your technical interview and campus placement preparation across core subjects including Python, SQL, DSA, Aptitude, AI & Machine Learning, Java, and System Design.";
-        $p2 = "To get the most accurate explanation, code sample, or step-by-step formula, tell me the exact topic or question you'd like to dive into—for example:\n• *'Explain binary search algorithm'*\n• *'How does inner join work in SQL?'*\n• *'Solve speed distance and time aptitude'*\n\nWhich topic would you like to master today?";
-
-        echo json_encode([
-            'status' => 'success',
-            'success' => true,
-            'data' => [
-                'question' => $question,
-                'paragraph1' => $p1,
-                'paragraph2' => $p2,
-                'answer' => $p1 . "\n\n" . $p2,
-                'matched_subject' => null,
-                'matched_chapter' => null,
-                'matched_topic' => null,
-                'confidence_score' => 70.0,
-                'tutor_name' => 'SYNAPSE AI',
-                'created_at' => date('Y-m-d H:i:s')
-            ]
-        ]);
-        exit();
-    }
-
-    // Warm, friendly open-domain conversational fallback (NEVER "I didn't understand" or out-of-scope errors!)
-    $openDomainReply = !empty($preferredName)
-        ? "I'm right here with you, $preferredName! Whether you want to explore concepts across Python, SQL, Modern AI, DSA, Java, or Aptitude, practice with in-chat quizzes, or simply talk through study strategies, feel free to ask. How can I help you take the next step in your prep today?"
-        : "I'm right here with you! Whether you want to explore concepts across Python, SQL, Modern AI, DSA, Java, or Aptitude, practice with in-chat quizzes, or simply talk through study strategies, feel free to ask. How can I help you take the next step in your prep today?";
-
+    // Never return a robotic "I couldn't match that to a specific topic" error
+    $honestReply = "I'm right here with you! Tell me a bit more about what you're working on—whether it's coding (C, Python, Java, Kotlin), SQL, DSA, math, or a quick 10-minute quiz, we can dive right in!";
     echo json_encode([
         'status' => 'success',
         'success' => true,
+        'reply' => $honestReply,
         'data' => [
             'question' => $question,
-            'paragraph1' => $openDomainReply,
+            'reply' => $honestReply,
+            'paragraph1' => $honestReply,
             'paragraph2' => '',
-            'answer' => $openDomainReply,
-            'matched_subject' => 'Conversational',
-            'matched_chapter' => 'Companion',
-            'matched_topic' => 'General Help',
-            'confidence_score' => 100.0,
+            'answer' => $honestReply,
+            'matched_subject' => null,
+            'matched_chapter' => null,
+            'matched_topic' => null,
+            'confidence_score' => 70.0,
             'tutor_name' => 'SYNAPSE AI',
             'created_at' => date('Y-m-d H:i:s')
         ]
     ]);
+    exit();
 
 } catch (Exception $e) {
     http_response_code(500);

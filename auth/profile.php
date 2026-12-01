@@ -11,6 +11,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 }
 
 require_once __DIR__ . '/../config/db.php';
+require_once __DIR__ . '/profile_stats_helper.php';
 
 $method = $_SERVER['REQUEST_METHOD'];
 
@@ -18,8 +19,10 @@ function buildPhotoUrl($photoPath) {
     if (empty($photoPath)) return null;
     if (str_starts_with($photoPath, 'http://') || str_starts_with($photoPath, 'https://')) return $photoPath;
     if (str_starts_with($photoPath, 'data:image')) return $photoPath;
-    $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? "https://" : "http://";
-    $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
+    $forwardedProto = strtolower($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '');
+    $isHttps = ($forwardedProto === 'https') || (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off');
+    $protocol = $isHttps ? "https://" : "http://";
+    $host = $_SERVER['HTTP_X_FORWARDED_HOST'] ?? $_SERVER['HTTP_HOST'] ?? 'localhost';
     return $protocol . $host . "/Synapse_backend/" . ltrim($photoPath, '/');
 }
 
@@ -32,21 +35,7 @@ function formatUserResponse($user, $pdo) {
 
     $rawPath = !empty($user['profile_image']) ? $user['profile_image'] : ($user['avatar_url'] ?? null);
     $avatarUrl = buildPhotoUrl($rawPath);
-
-    // Count quizzes and notes completed
-    $quizCount = 0;
-    try {
-        $qStmt = $pdo->prepare("SELECT COUNT(*) FROM quiz_records WHERE user_id = :uid");
-        $qStmt->execute(['uid' => $user['id']]);
-        $quizCount = (int)$qStmt->fetchColumn();
-    } catch (Exception $e) {}
-
-    $notesCount = 0;
-    try {
-        $nStmt = $pdo->prepare("SELECT COUNT(*) FROM study_notes WHERE user_id = :uid");
-        $nStmt->execute(['uid' => $user['id']]);
-        $notesCount = (int)$nStmt->fetchColumn();
-    } catch (Exception $e) {}
+    $stats = synapse_compute_user_profile_stats($pdo, (int)$user['id']);
 
     return [
         'id' => (int)$user['id'],
@@ -66,10 +55,10 @@ function formatUserResponse($user, $pdo) {
         'profile_photo' => $rawPath ?: $avatarUrl,
         'profile_image' => $rawPath ?: $avatarUrl,
         'photo_url' => $avatarUrl,
-        'achievements_count' => ($quizCount + $notesCount) . " milestones",
-        'user_streak' => '1 Day Streak 🔥',
-        'quiz_count' => $quizCount,
-        'notes_count' => $notesCount,
+        'achievements_count' => $stats['achievements_count'],
+        'user_streak' => $stats['user_streak'],
+        'quiz_count' => $stats['quiz_count'],
+        'notes_count' => $stats['notes_count'],
         'created_at' => $user['created_at'] ?? null
     ];
 }

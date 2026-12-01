@@ -11,6 +11,7 @@ if ($_SERVER["REQUEST_METHOD"] === "OPTIONS") {
 }
 
 require_once __DIR__ . '/../config/db.php';
+require_once __DIR__ . '/profile_stats_helper.php';
 
 // Support both GET and POST requests, JSON payload or form data
 $input = json_decode(file_get_contents("php://input"), true) ?? [];
@@ -28,8 +29,10 @@ function buildPhotoUrl($photoPath) {
     if (empty($photoPath)) return null;
     if (str_starts_with($photoPath, 'http://') || str_starts_with($photoPath, 'https://')) return $photoPath;
     if (str_starts_with($photoPath, 'data:image')) return $photoPath;
-    $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? "https://" : "http://";
-    $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
+    $forwardedProto = strtolower($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '');
+    $isHttps = ($forwardedProto === 'https') || (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off');
+    $protocol = $isHttps ? "https://" : "http://";
+    $host = $_SERVER['HTTP_X_FORWARDED_HOST'] ?? $_SERVER['HTTP_HOST'] ?? 'localhost';
     return $protocol . $host . "/Synapse_backend/" . ltrim($photoPath, '/');
 }
 
@@ -61,21 +64,7 @@ try {
 
     $rawPath = !empty($user['profile_image']) ? $user['profile_image'] : ($user['avatar_url'] ?? null);
     $avatarUrl = buildPhotoUrl($rawPath);
-
-    // Count quizzes and notes
-    $quizCount = 0;
-    try {
-        $qStmt = $pdo->prepare("SELECT COUNT(*) FROM quiz_records WHERE user_id = :uid");
-        $qStmt->execute(['uid' => $user['id']]);
-        $quizCount = (int)$qStmt->fetchColumn();
-    } catch (Exception $e) {}
-
-    $notesCount = 0;
-    try {
-        $nStmt = $pdo->prepare("SELECT COUNT(*) FROM study_notes WHERE user_id = :uid");
-        $nStmt->execute(['uid' => $user['id']]);
-        $notesCount = (int)$nStmt->fetchColumn();
-    } catch (Exception $e) {}
+    $stats = synapse_compute_user_profile_stats($pdo, (int)$user['id']);
 
     $userPayload = [
         'id' => (int)$user['id'],
@@ -88,16 +77,16 @@ try {
         'year' => !empty($user['course']) ? $user['course'] : 'Year 3',
         'preferred_language' => 'English',
         'study_goal' => !empty($user['study_goal']) ? $user['study_goal'] : '25 min / day',
-        'streak' => '1 Day Streak 🔥',
-        'user_streak' => '1 Day Streak 🔥',
+        'streak' => $stats['user_streak'],
+        'user_streak' => $stats['user_streak'],
         'notifications_enabled' => true,
         'profile_image' => $rawPath ?: $avatarUrl,
         'avatar_url' => $avatarUrl,
         'photo_url' => $avatarUrl,
         'profile_photo' => $rawPath ?: $avatarUrl,
-        'quiz_count' => $quizCount,
-        'notes_count' => $notesCount,
-        'achievements_count' => ($quizCount + $notesCount) . " milestones",
+        'quiz_count' => $stats['quiz_count'],
+        'notes_count' => $stats['notes_count'],
+        'achievements_count' => $stats['achievements_count'],
         'created_at' => $user['created_at'] ?? null
     ];
 
