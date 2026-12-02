@@ -54,11 +54,54 @@ function callConversationalLLM($question, $history = [], $preferredName = '', $a
         "Reply to EVERYTHING naturally: NEVER use stiff textbook headers like 'Concept & Definition', 'Core Principle & Key Points', or 'Placement & Interview Tip'. " .
         "When asked about a language or concept (e.g. 'what is python'), give: (1) a clear 2-3 sentence explanation in plain language, (2) ONE clean beginner-friendly runnable code example, and (3) ONE helpful next-step question (e.g. asking if they want to start from the basics, see another example, or take a quick quiz). " .
         "When the user says they want to study/learn a language (e.g. 'now I want study about python', 'teach me C', 'start learning Java'), warmly welcome them and jump straight into Lesson 1 (Basics: Variables, Data Types & Print) with a short example, then ask: 'Ready for Step 2 (if/else & loops), or want to try a quick practice question first?' " .
+        "When the user asks what to learn or study today, give a crisp 3-step daily study plan (Concept + Practice Quiz + Coding Exercise) and ask which subject they want to start with—do NOT repeat the app bio. " .
         "If they say 'don't talk to me', 'pesadha', 'i am stressed', or 'i'm sad', respond with genuine warmth and empathy. " .
         "Mirror the user's language (Tanglish or English). Verify math step-by-step using Unicode symbols (×, ÷, =, ², √), never LaTeX delimiters." .
         $nameClause . " Active subjects: $subjStr.";
 
     $messages = synapse_build_llm_messages($systemPrompt, $question, $history);
+
+    // Local Standalone Python AI Server (Qwen2.5-0.5B-Instruct via transformers on 127.0.0.1:8000)
+    $localHistory = [];
+    if (is_array($history) && !empty($history)) {
+        foreach (array_slice($history, -6) as $h) {
+            $content = trim((string)($h['content'] ?? ''));
+            if ($content !== '') {
+                $localHistory[] = [
+                    'role' => (($h['role'] ?? '') === 'assistant') ? 'assistant' : 'user',
+                    'content' => $content
+                ];
+            }
+        }
+    }
+    $chLocal = curl_init('http://127.0.0.1:8000/chat');
+    curl_setopt($chLocal, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($chLocal, CURLOPT_POST, true);
+    curl_setopt($chLocal, CURLOPT_POSTFIELDS, json_encode([
+        'question' => (string)$question,
+        'history' => $localHistory,
+        'preferred_name' => (string)$preferredName
+    ]));
+    curl_setopt($chLocal, CURLOPT_HTTPHEADER, [
+        'Content-Type: application/json',
+        'Accept: application/json'
+    ]);
+    curl_setopt($chLocal, CURLOPT_CONNECTTIMEOUT, 3);
+    curl_setopt($chLocal, CURLOPT_TIMEOUT, 20);
+    $resLocal = curl_exec($chLocal);
+    $errLocal = curl_error($chLocal);
+    $codeLocal = curl_getinfo($chLocal, CURLINFO_HTTP_CODE);
+    curl_close($chLocal);
+
+    if ($codeLocal >= 200 && $codeLocal < 300 && !empty($resLocal)) {
+        $dataLocal = json_decode($resLocal, true);
+        $textLocal = is_array($dataLocal) ? ($dataLocal['reply'] ?? '') : '';
+        if (synapse_is_valid_llm_text($textLocal)) {
+            return synapse_sanitize_math_text(trim((string)$textLocal));
+        }
+    } else {
+        error_log("SYNAPSE ai_tutor.php Local Python AI (127.0.0.1:8000) unavailable: HTTP=$codeLocal err=$errLocal");
+    }
 
     // Primary: POST https://text.pollinations.ai/openai
     $ch = curl_init('https://text.pollinations.ai/openai');
@@ -74,8 +117,8 @@ function callConversationalLLM($question, $history = [], $preferredName = '', $a
         'Content-Type: application/json',
         'Accept: application/json'
     ]);
-    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 3);
-    curl_setopt($ch, CURLOPT_TIMEOUT, 5);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 4);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 8);
     curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
     $res = curl_exec($ch);
     $err = curl_error($ch);
@@ -110,8 +153,8 @@ function callConversationalLLM($question, $history = [], $preferredName = '', $a
 
     $ch2 = curl_init($getUrl);
     curl_setopt($ch2, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch2, CURLOPT_CONNECTTIMEOUT, 3);
-    curl_setopt($ch2, CURLOPT_TIMEOUT, 5);
+    curl_setopt($ch2, CURLOPT_CONNECTTIMEOUT, 4);
+    curl_setopt($ch2, CURLOPT_TIMEOUT, 7);
     curl_setopt($ch2, CURLOPT_SSL_VERIFYPEER, false);
     $res2 = curl_exec($ch2);
     $err2 = curl_error($ch2);
@@ -123,21 +166,20 @@ function callConversationalLLM($question, $history = [], $preferredName = '', $a
     }
     error_log("SYNAPSE ai_tutor.php Backup1 GET failed: HTTP=$code2 err=$err2");
 
-    // Backup 2: POST https://api.a4f.co/v1/chat/completions (zero-key OpenAI-compatible mirror)
-    $ch3 = curl_init('https://api.a4f.co/v1/chat/completions');
+    // Backup 2: POST https://g4f.dev/v1/chat/completions
+    $ch3 = curl_init('https://g4f.dev/v1/chat/completions');
     curl_setopt($ch3, CURLOPT_RETURNTRANSFER, true);
     curl_setopt($ch3, CURLOPT_POST, true);
     curl_setopt($ch3, CURLOPT_POSTFIELDS, json_encode([
         'model' => 'gpt-4o-mini',
-        'messages' => $messages,
-        'max_tokens' => 300
+        'messages' => $messages
     ]));
     curl_setopt($ch3, CURLOPT_HTTPHEADER, [
         'Content-Type: application/json',
         'Accept: application/json'
     ]);
     curl_setopt($ch3, CURLOPT_CONNECTTIMEOUT, 3);
-    curl_setopt($ch3, CURLOPT_TIMEOUT, 5);
+    curl_setopt($ch3, CURLOPT_TIMEOUT, 6);
     curl_setopt($ch3, CURLOPT_SSL_VERIFYPEER, false);
     $res3 = curl_exec($ch3);
     $err3 = curl_error($ch3);
@@ -151,7 +193,7 @@ function callConversationalLLM($question, $history = [], $preferredName = '', $a
             return synapse_sanitize_math_text(trim((string)$text3));
         }
     } else {
-        error_log("SYNAPSE ai_tutor.php Backup2 a4f failed: HTTP=$code3 err=$err3");
+        error_log("SYNAPSE ai_tutor.php Backup2 g4f failed: HTTP=$code3 err=$err3");
     }
 
     return null;
@@ -185,6 +227,13 @@ function synapse_match_emotional_or_casual($normQuery, $preferredName = '') {
     if (strpos($q, 'purpose of this app') !== false || strpos($q, 'purpose of the app') !== false ||
         strpos($q, 'what is this app') !== false || strpos($q, 'about this app') !== false) {
         return "**SYNAPSE AI** is your AI-powered placement & study companion app! It brings together interactive **Learn modules**, timed **Quizzes**, a **Mistake Vault** for weak-area revision, **3D Notes**, a **Focus Timer**, **Progress Analytics**, and **PDF Reports**—plus instant coding, CS, and math tutoring right here in chat.";
+    }
+    if (preg_match('/\b(?:what\s+(?:to\s+do\s+|to\s+|should\s+i\s+|do\s+i\s+|can\s+i\s+|today\s+i\s+)?(?:learn|study)\s+today|what\s+today\s+i\s+(?:learn|study)|(?:today\s*s?\s+)?study\s+plan|guide\s+me\s+today)\b/i', $q)) {
+        return "**Today's 3-Step Study Plan** 🎯\n\n" .
+            "1. **Core Concept (10 mins):** Pick one high-impact placement topic—like **Python Lists & Dictionaries**, **SQL Joins**, or **DSA Arrays & Binary Search**.\n" .
+            "2. **Quick Practice (10 mins):** Take a 10-minute timed quiz or review any pending items in your **Mistake Vault**.\n" .
+            "3. **Hands-On Coding (10 mins):** Write one small runnable snippet to lock in the concept.\n\n" .
+            "Which subject do you want to start with today—Python, Java, SQL, or DSA?";
     }
     if (strpos($q, 'pesadha') !== false || strpos($q, 'pesathe') !== false || strpos($q, 'pesadhe') !== false) {
         return "Seri{$name}, sorry if I disturbed you! Naan amaithiya iruken—neenga ready aana apram eppo venalum pesalam. 💙";
@@ -1550,9 +1599,39 @@ try {
         }
     }
 
+    // Fast-path (<1ms) for greetings, emotional support, app purpose & daily study plan
+    $fastReply = null;
+    if (preg_match('/^(?:hi+|hey+|he+y+|he+l+o+|yo+|su+p+|vanakkam|namaste|gm|gn|good\s+(?:morning|afternoon|evening|night)|how\s+are\s+you|whats\s+up|what\s+s\s+up|bro+|thala+)(?:\s+(?:there|synapse|ai|bro|thala))?$/i', trim($normQuery))) {
+        $nameFriendly = !empty($preferredName) ? " $preferredName" : "";
+        $fastReply = "Hey{$nameFriendly}! 👋 I'm doing great and ready to help—what would you like to study, code, or chat about today?";
+    } else {
+        $fastReply = synapse_match_emotional_or_casual($normQuery, $preferredName);
+    }
+    if ($fastReply !== null) {
+        echo json_encode([
+            'status' => 'success',
+            'success' => true,
+            'reply' => $fastReply,
+            'data' => [
+                'question' => $question,
+                'reply' => $fastReply,
+                'paragraph1' => $fastReply,
+                'paragraph2' => '',
+                'answer' => $fastReply,
+                'matched_subject' => 'Conversational',
+                'matched_chapter' => 'Instant',
+                'matched_topic' => 'Instant Reply',
+                'confidence_score' => 100.0,
+                'tutor_name' => 'SYNAPSE AI',
+                'created_at' => date('Y-m-d H:i:s')
+            ]
+        ]);
+        exit();
+    }
+
     // =========================================================================
     // ZERO-KEY LIVE LLM PRIMARY ENGINE (NO LOCAL TEMPLATE / KEYWORD OVERRIDES)
-    // Sends EVERY user message + last 8 conversation turns directly to Pollinations
+    // Sends user message + last 6 conversation turns to Pollinations openai-fast
     // =========================================================================
     $liveReply = callConversationalLLM($question, $history, $preferredName, $availableSubjects);
     if (!empty($liveReply) && stripos($liveReply, "i'm right here with you") === false) {
@@ -3780,8 +3859,11 @@ try {
             );
             $bodyStems = array_map('synapse_stem', $bodyTokens);
 
+            $genericCodeWords = ['code', 'codes', 'program', 'programs', 'example', 'examples', 'snippet', 'addition', 'multiplication', 'subtraction', 'division', 'sum', 'write', 'give'];
+            $hasHttpDomainHint = (strpos($normQuery, 'http') !== false || strpos($normQuery, 'status') !== false || strpos($normQuery, 'auth') !== false || strpos($normQuery, 'header') !== false);
             foreach ($conceptTokens as $ct) {
                 if (strlen($ct) < 2) continue;
+                if (!$hasHttpDomainHint && in_array($ct, $genericCodeWords, true)) continue;
                 $cStem = synapse_stem($ct);
                 $tokenMatched = false;
 
