@@ -49,6 +49,7 @@ Comprehensive, production-grade documentation for the **Synapse AI** mobile back
 | `SettingsScreen` / `StudyGoalScreen` | `POST` | `/auth/update_settings.php` | JSON Body `user_id` |
 | `AchievementsScreen` | `GET` | `/auth/achievements.php?user_id=1` | `?user_id=1` |
 | `NotificationCenterPreviewScreen` | `GET` | `/auth/notifications.php?user_id=1` | `?user_id=1` |
+| `AiTutorScreen` | `POST` | `/auth/ai_tutor.php` | Hybrid Neural Study Tutor endpoint (configured via server-side `.env`) |
 
 ---
 

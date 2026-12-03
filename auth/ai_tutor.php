@@ -33,9 +33,7 @@ function synapse_is_valid_llm_text($text) {
     $t = trim((string)$text);
     if ($t === '') return false;
     $lower = strtolower($t);
-    if (strpos($lower, 'free limit reached') !== false ||
-        strpos($lower, 'enter.pollinations.ai') !== false ||
-        strpos($lower, '<html') !== false ||
+    if (strpos($lower, '<html') !== false ||
         strpos($lower, '<!doctype') !== false ||
         strpos($lower, 'bad gateway') !== false) {
         return false;
@@ -44,158 +42,7 @@ function synapse_is_valid_llm_text($text) {
 }
 
 function callConversationalLLM($question, $history = [], $preferredName = '', $availableSubjects = []) {
-    $subjStr = !empty($availableSubjects) && is_array($availableSubjects)
-        ? implode(', ', $availableSubjects)
-        : "C, Python, Java, Kotlin, SQL, DSA, AI, Aptitude, plus custom subjects";
-
-    $nameClause = !empty($preferredName) ? " The student's name is $preferredName." : "";
-    $systemPrompt = "You are SYNAPSE AI, a warm, sharp AI study companion and coding tutor (just like ChatGPT and Gemini). " .
-        "SYNAPSE AI helps students master CS, programming, and placement prep with Learn modules, Quizzes, Mistake Vault, 3D Notes, Focus Timer, Analytics, and PDF Reports. " .
-        "Reply to EVERYTHING naturally: NEVER use stiff textbook headers like 'Concept & Definition', 'Core Principle & Key Points', or 'Placement & Interview Tip'. " .
-        "When asked about a language or concept (e.g. 'what is python'), give: (1) a clear 2-3 sentence explanation in plain language, (2) ONE clean beginner-friendly runnable code example, and (3) ONE helpful next-step question (e.g. asking if they want to start from the basics, see another example, or take a quick quiz). " .
-        "When the user says they want to study/learn a language (e.g. 'now I want study about python', 'teach me C', 'start learning Java'), warmly welcome them and jump straight into Lesson 1 (Basics: Variables, Data Types & Print) with a short example, then ask: 'Ready for Step 2 (if/else & loops), or want to try a quick practice question first?' " .
-        "When the user asks what to learn or study today, give a crisp 3-step daily study plan (Concept + Practice Quiz + Coding Exercise) and ask which subject they want to start with—do NOT repeat the app bio. " .
-        "If they say 'don't talk to me', 'pesadha', 'i am stressed', or 'i'm sad', respond with genuine warmth and empathy. " .
-        "Mirror the user's language (Tanglish or English). Verify math step-by-step using Unicode symbols (×, ÷, =, ², √), never LaTeX delimiters." .
-        $nameClause . " Active subjects: $subjStr.";
-
-    $messages = synapse_build_llm_messages($systemPrompt, $question, $history);
-
-    // Local Standalone Python AI Server (Qwen2.5-0.5B-Instruct via transformers on 127.0.0.1:8000)
-    $localHistory = [];
-    if (is_array($history) && !empty($history)) {
-        foreach (array_slice($history, -6) as $h) {
-            $content = trim((string)($h['content'] ?? ''));
-            if ($content !== '') {
-                $localHistory[] = [
-                    'role' => (($h['role'] ?? '') === 'assistant') ? 'assistant' : 'user',
-                    'content' => $content
-                ];
-            }
-        }
-    }
-    $chLocal = curl_init('http://127.0.0.1:8000/chat');
-    curl_setopt($chLocal, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($chLocal, CURLOPT_POST, true);
-    curl_setopt($chLocal, CURLOPT_POSTFIELDS, json_encode([
-        'question' => (string)$question,
-        'history' => $localHistory,
-        'preferred_name' => (string)$preferredName
-    ]));
-    curl_setopt($chLocal, CURLOPT_HTTPHEADER, [
-        'Content-Type: application/json',
-        'Accept: application/json'
-    ]);
-    curl_setopt($chLocal, CURLOPT_CONNECTTIMEOUT, 3);
-    curl_setopt($chLocal, CURLOPT_TIMEOUT, 20);
-    $resLocal = curl_exec($chLocal);
-    $errLocal = curl_error($chLocal);
-    $codeLocal = curl_getinfo($chLocal, CURLINFO_HTTP_CODE);
-    curl_close($chLocal);
-
-    if ($codeLocal >= 200 && $codeLocal < 300 && !empty($resLocal)) {
-        $dataLocal = json_decode($resLocal, true);
-        $textLocal = is_array($dataLocal) ? ($dataLocal['reply'] ?? '') : '';
-        if (synapse_is_valid_llm_text($textLocal)) {
-            return synapse_sanitize_math_text(trim((string)$textLocal));
-        }
-    } else {
-        error_log("SYNAPSE ai_tutor.php Local Python AI (127.0.0.1:8000) unavailable: HTTP=$codeLocal err=$errLocal");
-    }
-
-    // Primary: POST https://text.pollinations.ai/openai
-    $ch = curl_init('https://text.pollinations.ai/openai');
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_POST, true);
-    curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode([
-        'model' => 'openai',
-        'messages' => $messages,
-        'max_tokens' => 300,
-        'private' => true
-    ]));
-    curl_setopt($ch, CURLOPT_HTTPHEADER, [
-        'Content-Type: application/json',
-        'Accept: application/json'
-    ]);
-    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 4);
-    curl_setopt($ch, CURLOPT_TIMEOUT, 8);
-    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-    $res = curl_exec($ch);
-    $err = curl_error($ch);
-    $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
-
-    if ($code >= 200 && $code < 300 && !empty($res)) {
-        $data = json_decode($res, true);
-        $text = is_array($data)
-            ? ($data['choices'][0]['message']['content'] ?? ($data['content'] ?? ''))
-            : $res;
-        if (synapse_is_valid_llm_text($text)) {
-            return synapse_sanitize_math_text(trim((string)$text));
-        }
-        error_log("SYNAPSE ai_tutor.php Primary /openai invalid content: " . substr((string)$res, 0, 160));
-    } else {
-        error_log("SYNAPSE ai_tutor.php Primary /openai failed: HTTP=$code err=$err");
-    }
-
-    // Backup 1: GET https://text.pollinations.ai/<encodedPrompt>?system=<encodedSystem>
-    $histLines = [];
-    if (is_array($history) && !empty($history)) {
-        foreach (array_slice($history, -6) as $h) {
-            $roleLabel = (($h['role'] ?? '') === 'assistant') ? 'Assistant' : 'User';
-            $txt = trim((string)($h['content'] ?? ''));
-            if ($txt !== '') $histLines[] = "$roleLabel: $txt";
-        }
-    }
-    $histLines[] = "User: $question";
-    $promptStr = implode("\n", $histLines);
-    $getUrl = 'https://text.pollinations.ai/' . rawurlencode($promptStr) . '?system=' . rawurlencode($systemPrompt) . '&private=true';
-
-    $ch2 = curl_init($getUrl);
-    curl_setopt($ch2, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch2, CURLOPT_CONNECTTIMEOUT, 4);
-    curl_setopt($ch2, CURLOPT_TIMEOUT, 7);
-    curl_setopt($ch2, CURLOPT_SSL_VERIFYPEER, false);
-    $res2 = curl_exec($ch2);
-    $err2 = curl_error($ch2);
-    $code2 = curl_getinfo($ch2, CURLINFO_HTTP_CODE);
-    curl_close($ch2);
-
-    if ($code2 >= 200 && $code2 < 300 && synapse_is_valid_llm_text($res2)) {
-        return synapse_sanitize_math_text(trim((string)$res2));
-    }
-    error_log("SYNAPSE ai_tutor.php Backup1 GET failed: HTTP=$code2 err=$err2");
-
-    // Backup 2: POST https://g4f.dev/v1/chat/completions
-    $ch3 = curl_init('https://g4f.dev/v1/chat/completions');
-    curl_setopt($ch3, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch3, CURLOPT_POST, true);
-    curl_setopt($ch3, CURLOPT_POSTFIELDS, json_encode([
-        'model' => 'gpt-4o-mini',
-        'messages' => $messages
-    ]));
-    curl_setopt($ch3, CURLOPT_HTTPHEADER, [
-        'Content-Type: application/json',
-        'Accept: application/json'
-    ]);
-    curl_setopt($ch3, CURLOPT_CONNECTTIMEOUT, 3);
-    curl_setopt($ch3, CURLOPT_TIMEOUT, 6);
-    curl_setopt($ch3, CURLOPT_SSL_VERIFYPEER, false);
-    $res3 = curl_exec($ch3);
-    $err3 = curl_error($ch3);
-    $code3 = curl_getinfo($ch3, CURLINFO_HTTP_CODE);
-    curl_close($ch3);
-
-    if ($code3 >= 200 && $code3 < 300 && !empty($res3)) {
-        $data3 = json_decode($res3, true);
-        $text3 = is_array($data3) ? ($data3['choices'][0]['message']['content'] ?? '') : '';
-        if (synapse_is_valid_llm_text($text3)) {
-            return synapse_sanitize_math_text(trim((string)$text3));
-        }
-    } else {
-        error_log("SYNAPSE ai_tutor.php Backup2 g4f failed: HTTP=$code3 err=$err3");
-    }
-
+    // 100% standalone local PHP endpoint: zero external HTTP/cURL calls or API keys
     return null;
 }
 
@@ -1629,12 +1476,9 @@ try {
         exit();
     }
 
-    // =========================================================================
-    // ZERO-KEY LIVE LLM PRIMARY ENGINE (NO LOCAL TEMPLATE / KEYWORD OVERRIDES)
-    // Sends user message + last 6 conversation turns to Pollinations openai-fast
-    // =========================================================================
+    // Standalone local PHP engine (zero external AI calls)
     $liveReply = callConversationalLLM($question, $history, $preferredName, $availableSubjects);
-    if (!empty($liveReply) && stripos($liveReply, "i'm right here with you") === false) {
+    if (!empty($liveReply)) {
         echo json_encode([
             'status' => 'success',
             'success' => true,
