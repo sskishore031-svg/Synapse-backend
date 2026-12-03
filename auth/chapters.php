@@ -53,7 +53,7 @@ try {
         $chapterTitle = trim($input['chapter_title'] ?? $_POST['chapter_title'] ?? "Chapter $chapterId");
         $subjectId = trim($input['subject_id'] ?? $_POST['subject_id'] ?? "general");
 
-        // 1. Record completion in user_chapter_completions table
+        // 1. Record completion in user_chapter_completions table (do not pollute study_notes)
         try {
             $compStmt = $pdo->prepare("
                 INSERT INTO user_chapter_completions (user_id, subject_id, chapter_id, completed_at)
@@ -64,21 +64,6 @@ try {
                 'uid' => $uid,
                 'sid' => $subjectId,
                 'cid' => $chapterId
-            ]);
-        } catch (Exception $e) {}
-
-        // 2. Also record in study_notes for backward compatibility
-        try {
-            $ins = $pdo->prepare("
-                INSERT INTO study_notes (user_id, subject_id, chapter_id, chapter_title, note_content, created_at)
-                VALUES (:uid, :sid, :cid, :title, :content, CURRENT_TIMESTAMP)
-            ");
-            $ins->execute([
-                'uid' => $uid,
-                'sid' => $subjectId,
-                'cid' => $chapterId,
-                'title' => $chapterTitle,
-                'content' => "Completed chapter: $chapterTitle."
             ]);
         } catch (Exception $e) {}
 

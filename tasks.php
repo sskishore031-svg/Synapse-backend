@@ -1,3 +1,3 @@
 <?php
-// Route: /tasks.php
-require_once __DIR__ . '/learning_plan.php';
+// Root router alias for tasks endpoint
+require_once __DIR__ . '/auth/tasks.php';

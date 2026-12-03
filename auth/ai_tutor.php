@@ -41,9 +41,37 @@ function synapse_is_valid_llm_text($text) {
     return true;
 }
 
-function callConversationalLLM($question, $history = [], $preferredName = '', $availableSubjects = []) {
-    // 100% standalone local PHP endpoint: zero external HTTP/cURL calls or API keys
+function synapse_query_local_python_llm($question, $history = [], $preferredName = '', $includeFormulas = true, $includeExamples = true, $useEmojis = false) {
+    $ch = curl_init('http://127.0.0.1:5005/chat');
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_POST, true);
+    curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode([
+        'query' => (string)$question,
+        'history' => is_array($history) ? array_slice($history, -6) : [],
+        'preferred_name' => (string)$preferredName,
+        'include_formulas' => (bool)$includeFormulas,
+        'include_examples' => (bool)$includeExamples,
+        'use_emojis' => (bool)$useEmojis,
+    ]));
+    curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json', 'Accept: application/json']);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 1);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 25);
+    $res = curl_exec($ch);
+    $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    if ($code >= 200 && $code < 300 && !empty($res)) {
+        $data = json_decode($res, true);
+        if (is_array($data) && ($data['status'] ?? '') === 'success' && !empty($data['reply'])) {
+            return $data;
+        }
+    }
     return null;
+}
+
+function callConversationalLLM($question, $history = [], $preferredName = '', $availableSubjects = []) {
+    $llm = synapse_query_local_python_llm($question, $history, $preferredName);
+    return is_array($llm) ? trim((string)($llm['reply'] ?? '')) : null;
 }
 
 function synapse_detect_history_subject($history = [], $lastTopic = '', $lastTrack = '') {
@@ -1390,7 +1418,7 @@ try {
         echo json_encode([
             'status' => 'success',
             'success' => true,
-            'message' => 'SYNAPSE Hybrid SLM + Semantic RAG Engine Active.',
+            'message' => 'SYNAPSE Python Local LLM Engine Active.',
             'data' => null
         ]);
         exit();
@@ -1476,24 +1504,25 @@ try {
         exit();
     }
 
-    // Standalone local PHP engine (zero external AI calls)
-    $liveReply = callConversationalLLM($question, $history, $preferredName, $availableSubjects);
-    if (!empty($liveReply)) {
+    // Local Python LLM server (http://127.0.0.1:5005/chat, zero external APIs)
+    $llmResult = synapse_query_local_python_llm($question, $history, $preferredName, $includeFormulas, $includeExamples, $useEmojis);
+    if (is_array($llmResult) && !empty($llmResult['reply'])) {
+        $llmReply = trim((string)$llmResult['reply']);
         echo json_encode([
             'status' => 'success',
             'success' => true,
-            'reply' => $liveReply,
+            'reply' => $llmReply,
             'data' => [
                 'question' => $question,
-                'reply' => $liveReply,
-                'paragraph1' => $liveReply,
+                'reply' => $llmReply,
+                'paragraph1' => $llmReply,
                 'paragraph2' => '',
-                'answer' => $liveReply,
-                'matched_subject' => null,
-                'matched_chapter' => null,
-                'matched_topic' => null,
-                'confidence_score' => 99.0,
-                'tutor_name' => 'SYNAPSE AI',
+                'answer' => $llmReply,
+                'matched_subject' => $llmResult['matched_subject'] ?? null,
+                'matched_chapter' => $llmResult['matched_chapter'] ?? null,
+                'matched_topic' => $llmResult['matched_topic'] ?? null,
+                'engine' => $llmResult['engine'] ?? 'python-local-llm',
+                'tutor_name' => $llmResult['tutor_name'] ?? 'SYNAPSE AI · Python LLM',
                 'created_at' => date('Y-m-d H:i:s')
             ]
         ]);
