@@ -371,12 +371,70 @@ def builtin_python_llm_fallback(
             )
             return {"reply": reply, "matched_subject": "DSA", "matched_topic": "Short Notes"}
 
+    if subject == "Python":
+        reply = (
+            f"{greet}**Python** is a high-level, interpreted, dynamically typed programming language created by Guido van Rossum. "
+            "It emphasizes readability with clean indentation and powers web backends (Django/FastAPI), data science, AI/ML, and automation.\n\n"
+            "**Core Features:**\n"
+            "- **Dynamic & Strong Typing:** Variables bind to objects at runtime (`x = 10`), while incompatible operations (`'5' + 5`) raise `TypeError`.\n"
+            "- **Built-in Data Structures:** `list` (mutable), `tuple` (immutable), `dict` (hash map), and `set` (unique elements).\n"
+            "- **Rich Standard Library & Ecosystem:** Built-in modules plus NumPy, Pandas, Flask, and PyTorch."
+        )
+        if include_examples:
+            reply += (
+                "\n\n```python\n"
+                "def greet_students(names):\n"
+                "    return [f'Hello, {name}!' for name in names]\n\n"
+                "print(greet_students(['Tharun', 'Kishore']))\n"
+                "```"
+            )
+        return {"reply": reply, "matched_subject": "Python", "matched_topic": "Python Fundamentals"}
+
+    if subject == "Java & OOP":
+        reply = (
+            f"{greet}**Java & Object-Oriented Programming (OOP)** is a platform-independent, statically typed language running on the **JVM** (Write Once, Run Anywhere).\n\n"
+            "**4 Pillars of OOP:**\n"
+            "- **Encapsulation:** Wrapping data (`private` fields) and methods (`public` getters/setters) inside a class.\n"
+            "- **Inheritance:** Reusing properties/behavior via `extends`.\n"
+            "- **Polymorphism:** Compile-time (Method Overloading) and Runtime (Method Overriding).\n"
+            "- **Abstraction:** Hiding implementation details using `abstract` classes and `interface`s."
+        )
+        if include_examples:
+            reply += (
+                "\n\n```java\n"
+                "interface Shape { double area(); }\n"
+                "class Circle implements Shape {\n"
+                "    double r;\n"
+                "    Circle(double r) { this.r = r; }\n"
+                "    public double area() { return Math.PI * r * r; }\n"
+                "}\n"
+                "```"
+            )
+        return {"reply": reply, "matched_subject": "Java & OOP", "matched_topic": "OOP & Java"}
+
+    if subject == "SQL & DBMS":
+        reply = (
+            f"{greet}**SQL & DBMS** manages structured relational data in tables with **Primary Keys** (unique + NOT NULL) and **Foreign Keys** (referential integrity).\n\n"
+            "**Key Concepts:**\n"
+            "- **ACID:** Atomicity, Consistency, Isolation, Durability.\n"
+            "- **Joins:** `INNER JOIN` (matching rows) vs `LEFT JOIN` (all left rows + matches).\n"
+            "- **Filtering:** `WHERE` filters rows before `GROUP BY`; `HAVING` filters groups after `GROUP BY`."
+        )
+        if include_examples:
+            reply += (
+                "\n\n```sql\n"
+                "SELECT d.name, COUNT(e.id) AS total_emp\n"
+                "FROM departments d\n"
+                "LEFT JOIN employees e ON d.id = e.dept_id\n"
+                "GROUP BY d.name;\n"
+                "```"
+            )
+        return {"reply": reply, "matched_subject": "SQL & DBMS", "matched_topic": "SQL Fundamentals"}
+
     if subject:
         reply = (
-            f"{greet}Here are key study points for **{topic}** ({subject}):\n\n"
-            "- **Core Principle:** Focus on how the mechanism works under the hood, its syntax/rules, and its time/memory trade-offs.\n"
-            "- **Interview Focus:** Be ready to compare alternatives, handle edge cases (nulls, empty inputs, boundary values), and write a clean example.\n"
-            "- Ask for **5 interview questions** or **short notes** anytime to drill deeper!"
+            f"{greet}**{topic}** ({subject}) focuses on core computer science principles, practical problem-solving, and placement interview patterns.\n\n"
+            "- Ask for **short notes** (e.g., *'give me dsa short notes'*), **important formulas**, or **5 interview questions** on this subject anytime!"
         )
         return {"reply": reply, "matched_subject": subject, "matched_topic": topic}
 

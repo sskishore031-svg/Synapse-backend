@@ -33,6 +33,19 @@ try {
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     ");
 
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS `user_study_sessions` (
+            `id` INT AUTO_INCREMENT PRIMARY KEY,
+            `user_id` INT NOT NULL,
+            `subject_id` INT NOT NULL DEFAULT 0,
+            `chapter_id` INT NOT NULL DEFAULT 0,
+            `minutes_spent` INT NOT NULL DEFAULT 15,
+            `activity_date` DATE NOT NULL,
+            `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            INDEX `idx_user_study_sessions_uid_date` (`user_id`, `activity_date`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    ");
+
     $user = null;
     if (!empty($userId)) {
         $stmt = $pdo->prepare("SELECT id, name, email FROM users WHERE id = :id LIMIT 1");
@@ -68,6 +81,10 @@ try {
                 ");
                 $stmt->execute(['uid' => $uid, 'sid' => $subjectId, 'cid' => $chapterId]);
 
+                $mins = max(1, (int)($input['minutes_spent'] ?? 15));
+                $ss = $pdo->prepare("INSERT INTO user_study_sessions (user_id, subject_id, chapter_id, minutes_spent, activity_date) VALUES (:uid, :sid, :cid, :mins, CURDATE())");
+                $ss->execute(['uid' => $uid, 'sid' => $subjectId, 'cid' => $chapterId, 'mins' => $mins]);
+
                 try {
                     $cc = $pdo->prepare("
                         INSERT INTO user_chapter_completions (user_id, subject_id, chapter_id, completed_at)
@@ -83,6 +100,10 @@ try {
                     ON DUPLICATE KEY UPDATE quiz_completed = 1, subject_id = VALUES(subject_id)
                 ");
                 $stmt->execute(['uid' => $uid, 'sid' => $subjectId, 'cid' => $chapterId]);
+
+                $mins = max(1, (int)($input['minutes_spent'] ?? 10));
+                $ss = $pdo->prepare("INSERT INTO user_study_sessions (user_id, subject_id, chapter_id, minutes_spent, activity_date) VALUES (:uid, :sid, :cid, :mins, CURDATE())");
+                $ss->execute(['uid' => $uid, 'sid' => $subjectId, 'cid' => $chapterId, 'mins' => $mins]);
             }
         }
     }
@@ -133,12 +154,39 @@ try {
         ];
     }
 
+    // Backfill user_study_sessions once if user has completed lessons/quizzes but 0 logged sessions
+    $cntStmt = $pdo->prepare("SELECT COUNT(*) FROM user_study_sessions WHERE user_id = :uid");
+    $cntStmt->execute(['uid' => $uid]);
+    if ((int)$cntStmt->fetchColumn() === 0 && (count($lessonIds) > 0 || count($quizIds) > 0)) {
+        $backfillMins = count($lessonIds) * 15 + count($quizIds) * 10;
+        $bf = $pdo->prepare("INSERT INTO user_study_sessions (user_id, subject_id, chapter_id, minutes_spent, activity_date) VALUES (:uid, 0, 0, :mins, CURDATE())");
+        $bf->execute(['uid' => $uid, 'mins' => $backfillMins]);
+    }
+
+    // Build 7-day weekly_minutes [Mon..Sun] for current week
+    $weeklyMinutes = [0, 0, 0, 0, 0, 0, 0];
+    $wkStmt = $pdo->prepare("
+        SELECT WEEKDAY(activity_date) AS wd, SUM(minutes_spent) AS mins
+        FROM user_study_sessions
+        WHERE user_id = :uid AND YEARWEEK(activity_date, 1) = YEARWEEK(CURDATE(), 1)
+        GROUP BY WEEKDAY(activity_date)
+    ");
+    $wkStmt->execute(['uid' => $uid]);
+    foreach ($wkStmt->fetchAll() ?: [] as $row) {
+        $wd = (int)$row['wd'];
+        if ($wd >= 0 && $wd <= 6) {
+            $weeklyMinutes[$wd] = (int)$row['mins'];
+        }
+    }
+
     echo json_encode([
         'status' => 'success',
         'success' => true,
         'completed_lessons' => array_values(array_map('intval', array_keys($lessonIds))),
         'completed_quizzes' => array_values(array_map('intval', array_keys($quizIds))),
         'subjects' => $subjects,
+        'weekly_minutes' => $weeklyMinutes,
+        'total_weekly_minutes' => array_sum($weeklyMinutes),
     ]);
 } catch (Exception $e) {
     http_response_code(500);

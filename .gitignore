@@ -7,3 +7,8 @@ upload/profile/*
 !upload/loki-season-2-artwork-kr.jpg
 
 .env
+
+.env*
+*.secret.php
+config.local.php
+ai_debug.log

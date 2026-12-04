@@ -32,15 +32,17 @@ try {
     ");
 
     $user = null;
-    if (!empty($userId)) {
-        $stmt = $pdo->prepare("SELECT id, name, email FROM users WHERE id = :id LIMIT 1");
-        $stmt->execute(['id' => $userId]);
-        $user = $stmt->fetch();
-    } elseif (!empty($email)) {
+    if (!empty($email)) {
         $stmt = $pdo->prepare("SELECT id, name, email FROM users WHERE LOWER(email) = LOWER(:email) LIMIT 1");
         $stmt->execute(['email' => $email]);
         $user = $stmt->fetch();
-    } else {
+    }
+    if (!$user && !empty($userId)) {
+        $stmt = $pdo->prepare("SELECT id, name, email FROM users WHERE id = :id LIMIT 1");
+        $stmt->execute(['id' => $userId]);
+        $user = $stmt->fetch();
+    }
+    if (!$user) {
         $stmt = $pdo->query("SELECT id, name, email FROM users ORDER BY id DESC LIMIT 1");
         $user = $stmt->fetch();
     }

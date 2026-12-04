@@ -111,31 +111,49 @@ try {
         $title = trim($input['chapter_title'] ?? $input['title'] ?? $_POST['chapter_title'] ?? $_POST['title'] ?? 'Study Note');
         $content = trim($input['note_content'] ?? $input['content'] ?? $_POST['note_content'] ?? $_POST['content'] ?? '');
 
-        if (empty($content)) {
+        if (empty($title) || empty($content)) {
             http_response_code(400);
-            echo json_encode(['status' => 'error', 'message' => 'Note content cannot be empty.']);
+            echo json_encode(['status' => 'error', 'message' => 'Both note title and content are required.']);
             exit();
         }
 
-        // Check if note with same (user_id, title) already exists to prevent duplicates
-        $chk = $pdo->prepare("SELECT id FROM study_notes WHERE user_id = :uid AND LOWER(TRIM(chapter_title)) = LOWER(TRIM(:title)) LIMIT 1");
-        $chk->execute(['uid' => $uid, 'title' => $title]);
-        $existingId = $chk->fetchColumn();
+        $noteIdParam = (int)($input['note_id'] ?? $input['id'] ?? $_POST['note_id'] ?? $_POST['id'] ?? 0);
 
-        if ($existingId) {
+        if ($noteIdParam > 0) {
             $upd = $pdo->prepare("
                 UPDATE study_notes 
-                SET note_content = :content, subject_id = :sid, chapter_id = :cid, created_at = CURRENT_TIMESTAMP 
-                WHERE id = :id
+                SET chapter_title = :title, note_content = :content, subject_id = :sid, chapter_id = :cid, created_at = CURRENT_TIMESTAMP 
+                WHERE id = :id AND user_id = :uid
             ");
             $upd->execute([
+                'title' => $title,
                 'content' => $content,
                 'sid' => $subjectId,
                 'cid' => $chapterId > 0 ? $chapterId : null,
-                'id' => $existingId
+                'id' => $noteIdParam,
+                'uid' => $uid
             ]);
-            $noteId = (int)$existingId;
+            $noteId = $noteIdParam;
         } else {
+            // Check if note with same (user_id, title) already exists to prevent duplicates
+            $chk = $pdo->prepare("SELECT id FROM study_notes WHERE user_id = :uid AND LOWER(TRIM(chapter_title)) = LOWER(TRIM(:title)) LIMIT 1");
+            $chk->execute(['uid' => $uid, 'title' => $title]);
+            $existingId = $chk->fetchColumn();
+
+            if ($existingId) {
+                $upd = $pdo->prepare("
+                    UPDATE study_notes 
+                    SET note_content = :content, subject_id = :sid, chapter_id = :cid, created_at = CURRENT_TIMESTAMP 
+                    WHERE id = :id
+                ");
+                $upd->execute([
+                    'content' => $content,
+                    'sid' => $subjectId,
+                    'cid' => $chapterId > 0 ? $chapterId : null,
+                    'id' => $existingId
+                ]);
+                $noteId = (int)$existingId;
+            } else {
             $ins = $pdo->prepare("
                 INSERT INTO study_notes (user_id, subject_id, chapter_id, chapter_title, note_content, created_at) 
                 VALUES (:uid, :sid, :cid, :title, :content, CURRENT_TIMESTAMP)
@@ -148,6 +166,7 @@ try {
                 'content' => $content
             ]);
             $noteId = (int)$pdo->lastInsertId();
+            }
         }
 
         $dispName = getSubjectDisplayName($subjectId);

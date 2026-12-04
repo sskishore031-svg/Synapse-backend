@@ -1,0 +1,194 @@
+{
+  "version": "3.0",
+  "project_meta": {
+    "name": "SYNAPSE AI — Intelligent Learning Companion",
+    "builders": "Tharun, Kishore & Team",
+    "versions": [
+      {
+        "version": "v1.0 Foundation",
+        "summary": "Core curriculum modules, interactive lessons, and chapter quizzes."
+      },
+      {
+        "version": "v2.0 Cross-Platform Sync",
+        "summary": "Full React Web App + Native Android (Kotlin & Jetpack Compose) powered by a unified PHP & MySQL backend (daily_tasks, study_sessions, user_progress, notes)."
+      },
+      {
+        "version": "v3.0 Pro AI Copilot",
+        "summary": "Offline on-device LLM capability on Android + Pro AI Tutor on Web with multi-language code execution sandbox, instant quiz/screen navigation, smart short-notes, formula sheets, and active-recall flashcards."
+      }
+    ]
+  },
+  "subjects": [
+    {
+      "key": "python",
+      "name": "Python & Coding Logic",
+      "explanation": "Python is a high-level, interpreted, dynamically typed programming language created by Guido van Rossum. It emphasizes readability with clean indentation and powers web backends, data science, AI/ML, and automation.",
+      "short_notes": "- **Dynamic & Strong Typing:** Variables bind to objects at runtime (`==` checks value, `is` checks identity).\n- **Mutability:** `list`, `dict`, `set` are mutable; `int`, `float`, `str`, `tuple` are immutable.\n- **Comprehensions & Generators:** `[x*x for x in range(10) if x%2==0]` and `yield` for `O(1)` memory.",
+      "formulas": "- List Comprehension: `[expr for item in iterable if condition]`\n- Time Complexity: `dict` / `set` lookup `O(1)` avg, `list` append `O(1)` amortized.",
+      "code_example": "def greet_students(names):\n    return [f'Hello, {name}!' for name in names]\n\nprint(greet_students(['Tharun', 'Kishore']))",
+      "interview_qa": [
+        "1. **List vs Tuple?** Lists are mutable (`[]`); tuples are immutable (`()`) and hashable.",
+        "2. **What is the GIL?** Global Interpreter Lock allows one thread to execute Python bytecode at a time in CPython.",
+        "3. **`is` vs `==`?** `==` compares values; `is` compares memory identity (`id()`).",
+        "4. **What are Decorators?** Functions that wrap another function to extend behavior.",
+        "5. **Mutable default argument trap?** Use `None` default instead of `[]`."
+      ]
+    },
+    {
+      "key": "java",
+      "name": "Java & OOPs",
+      "explanation": "Java is a platform-independent, statically typed OOP language running on the JVM (Write Once, Run Anywhere).",
+      "short_notes": "- **JDK / JRE / JVM:** JVM runs bytecode; JRE = JVM + libraries; JDK = JRE + `javac`.\n- **4 Pillars:** Encapsulation, Inheritance, Polymorphism, Abstraction.\n- **Strings:** `String` is immutable; `StringBuilder` is mutable and fast.",
+      "formulas": "- `ArrayList`: `O(1)` random access | `HashMap`: `O(1)` avg lookup (Red-Black Tree after 8 collisions in Java 8+).",
+      "code_example": "interface Shape { double area(); }\nclass Circle implements Shape {\n    double r; Circle(double r) { this.r = r; }\n    public double area() { return Math.PI * r * r; }\n}",
+      "interview_qa": [
+        "1. **JDK vs JRE vs JVM?** JVM executes bytecode; JRE runs apps; JDK builds apps.",
+        "2. **Overloading vs Overriding?** Compile-time vs runtime polymorphism.",
+        "3. **Interface vs Abstract Class?** Multiple inheritance vs shared state/constructors.",
+        "4. **Checked vs Unchecked Exceptions?** Compile-time (`IOException`) vs `RuntimeException`.",
+        "5. **`final` vs `finally`?** Immutable/non-overridable vs guaranteed cleanup block."
+      ]
+    },
+    {
+      "key": "c",
+      "name": "C Programming",
+      "explanation": "C is a fast procedural systems programming language offering low-level memory control via pointers and manual allocation.",
+      "short_notes": "- **Pointers:** Store memory addresses (`int *p = &x;`).\n- **Memory:** `malloc`/`calloc` allocate on heap; `free()` prevents leaks.\n- **Storage Classes:** `auto`, `static`, `extern`, `register`.",
+      "formulas": "- Pointer arithmetic: `ptr + 1` advances by `sizeof(*ptr)` bytes.",
+      "code_example": "#include <stdio.h>\nint main() {\n    int x = 42, *p = &x;\n    printf(\"%d\", *p);\n    return 0;\n}",
+      "interview_qa": [
+        "1. **Pointer vs Array?** Pointer is a variable holding an address; array name decays to constant pointer.",
+        "2. **`malloc` vs `calloc`?** `malloc` leaves garbage; `calloc` zero-initializes.",
+        "3. **Dangling Pointer?** Pointer referencing freed memory.",
+        "4. **`struct` vs `union`?** `struct` allocates separate memory per member; `union` shares memory.",
+        "5. **Static variable?** Retains value across function calls."
+      ]
+    },
+    {
+      "key": "sql",
+      "name": "SQL & DBMS",
+      "explanation": "SQL (Structured Query Language) manages relational databases with Primary/Foreign Keys, ACID transactions, and indexed queries.",
+      "short_notes": "- **ACID:** Atomicity, Consistency, Isolation, Durability.\n- **Normalization:** 1NF (atomic), 2NF (no partial dep), 3NF (no transitive dep), BCNF.\n- **Joins:** `INNER JOIN` (matches), `LEFT JOIN` (all left + matches).",
+      "formulas": "- `WHERE` filters rows before `GROUP BY`; `HAVING` filters groups after `GROUP BY`.",
+      "code_example": "SELECT d.name, COUNT(e.id) AS total\nFROM departments d\nLEFT JOIN employees e ON d.id = e.dept_id\nGROUP BY d.name;",
+      "interview_qa": [
+        "1. **INNER vs LEFT JOIN?** Matching rows only vs all left rows + matches.",
+        "2. **WHERE vs HAVING?** Row filter vs group filter.",
+        "3. **DELETE vs TRUNCATE vs DROP?** DML row delete vs fast DDL empty vs drop table.",
+        "4. **Clustered vs Non-Clustered Index?** Physical row order vs pointer B-tree.",
+        "5. **Primary vs Foreign Key?** Unique row ID vs referential link."
+      ]
+    },
+    {
+      "key": "dsa",
+      "name": "Data Structures & Algorithms",
+      "explanation": "DSA focuses on organizing data efficiently (Arrays, Stacks, Queues, Trees, Graphs, Hash Maps) and designing optimal algorithms.",
+      "short_notes": "- **Stack (LIFO) vs Queue (FIFO)**\n- **BFS (Queue)** for shortest unweighted path; **DFS (Stack/Recursion)** for cycles/backtracking.\n- **DP:** Overlapping subproblems + optimal substructure.",
+      "formulas": "- Binary Search: `O(log n)` | Merge Sort: `O(n log n)` | Hash Map: `O(1)` avg | BFS/DFS: `O(V + E)`.",
+      "code_example": "def binary_search(arr, target):\n    lo, hi = 0, len(arr) - 1\n    while lo <= hi:\n        mid = (lo + hi) // 2\n        if arr[mid] == target: return mid\n        if arr[mid] < target: lo = mid + 1\n        else: hi = mid - 1\n    return -1",
+      "interview_qa": [
+        "1. **Time complexity of Binary Search?** `O(log n)`.",
+        "2. **Hash collision handling?** Chaining or Open Addressing.",
+        "3. **Merge Sort vs Quick Sort?** Guaranteed `O(n log n)` stable vs in-place `O(n log n)` avg.",
+        "4. **BFS vs DFS?** Shortest path vs cycle detection/topological sort.",
+        "5. **When to use DP?** Overlapping subproblems + optimal substructure."
+      ]
+    },
+    {
+      "key": "os",
+      "name": "Operating Systems",
+      "explanation": "An Operating System manages hardware resources, process/thread scheduling, virtual memory, and file systems.",
+      "short_notes": "- **Process vs Thread:** Isolated memory vs shared process heap.\n- **Deadlock (Coffman):** Mutual Exclusion, Hold & Wait, No Preemption, Circular Wait.\n- **Paging vs Segmentation:** Fixed frames vs variable logical segments.",
+      "formulas": "- Effective Access Time (EAT) = `(1 - p) * ma + p * page_fault_time`.",
+      "code_example": "// Deadlock prevention: enforce global lock ordering",
+      "interview_qa": [
+        "1. **4 Deadlock conditions?** Mutual Exclusion, Hold & Wait, No Preemption, Circular Wait.",
+        "2. **Process vs Thread?** Separate address space vs shared memory.",
+        "3. **Paging vs Segmentation?** Fixed-size pages vs variable-size segments.",
+        "4. **Thrashing?** Excessive paging reducing CPU utilization.",
+        "5. **Mutex vs Semaphore?** Ownership binary lock vs signaling counter."
+      ]
+    },
+    {
+      "key": "cn",
+      "name": "Computer Networks",
+      "explanation": "Computer Networks cover how data travels across OSI/TCP-IP layers using IP, TCP, UDP, DNS, and HTTP/HTTPS.",
+      "short_notes": "- **OSI 7 Layers:** Physical, Data Link, Network, Transport, Session, Presentation, Application.\n- **TCP vs UDP:** Reliable 3-way handshake vs fast connectionless.\n- **HTTPS:** HTTP over TLS/SSL encryption.",
+      "formulas": "- TCP 3-Way Handshake: `SYN` -> `SYN-ACK` -> `ACK`.",
+      "code_example": "// DNS resolves domain names to IPv4/IPv6 on port 53",
+      "interview_qa": [
+        "1. **TCP vs UDP?** Reliable ordered stream vs fast connectionless datagrams.",
+        "2. **HTTP vs HTTPS?** Plaintext vs TLS-encrypted.",
+        "3. **What is DNS?** Translates domain names to IP addresses.",
+        "4. **7 OSI Layers?** Physical to Application.",
+        "5. **What is ARP?** Maps IP address to MAC address."
+      ]
+    },
+    {
+      "key": "ai",
+      "name": "AI & Machine Learning",
+      "explanation": "AI & ML build systems that learn patterns from data using supervised/unsupervised learning, neural networks, and Transformers.",
+      "short_notes": "- **Supervised vs Unsupervised:** Labeled `(X, y)` vs unlabeled clustering/PCA.\n- **Overfitting vs Underfitting:** High variance vs high bias.\n- **Transformers:** Self-attention `softmax((QK^T)/sqrt(d_k))V`.",
+      "formulas": "- Gradient Descent: `w = w - lr * dL/dw`\n- F1 Score: `2 * (Precision * Recall) / (Precision + Recall)`.",
+      "code_example": "# Gradient descent step\nw = w - learning_rate * grad",
+      "interview_qa": [
+        "1. **Overfitting fix?** Regularization, dropout, more data.",
+        "2. **Precision vs Recall?** `TP/(TP+FP)` vs `TP/(TP+FN)`.",
+        "3. **Why non-linear activations?** Prevent stacked linear layers from collapsing.",
+        "4. **What is Self-Attention?** Weighs relevance of all tokens in parallel.",
+        "5. **Temperature in LLMs?** Controls randomness of token sampling."
+      ]
+    },
+    {
+      "key": "aptitude",
+      "name": "Aptitude & Math",
+      "explanation": "Quantitative Aptitude tests speed and accuracy in percentages, probability, permutations, time & work, and algebra.",
+      "short_notes": "- **Successive %:** `a + b + (ab)/100`\n- **Time & Work:** Combined days = `(x*y)/(x+y)`\n- **Average Speed:** `(2uv)/(u+v)` for equal distances.",
+      "formulas": "- Quadratic: `x = (-b ± sqrt(b^2 - 4ac)) / (2a)`\n- `nPr = n!/(n-r)!` | `nCr = n!/(r!(n-r)!)`\n- CI: `P * (1 + R/100)^T`",
+      "code_example": "// Example: +20% then -20% = 20 - 20 - 4 = -4% net change",
+      "interview_qa": [
+        "1. **Quadratic discriminant `D < 0`?** Complex roots.",
+        "2. **nPr vs nCr?** Order matters vs order does not matter.",
+        "3. **Bayes Theorem?** `P(A|B) = P(B|A)*P(A)/P(B)`.",
+        "4. **SI vs CI?** Simple on principal vs compound on accumulated amount.",
+        "5. **Harmonic mean speed?** `2uv/(u+v)`."
+      ]
+    }
+  ],
+  "code_templates": {
+    "fibonacci": {
+      "Python": "def fibonacci_series(n):\n    a, b = 0, 1\n    res = []\n    for _ in range(n):\n        res.append(a)\n        a, b = b, a + b\n    return res\n\nprint(fibonacci_series(7))",
+      "Java": "public class Fibonacci {\n    public static void main(String[] args) {\n        int n = 7, a = 0, b = 1;\n        for (int i = 0; i < n; i++) {\n            System.out.print(a + \" \");\n            int next = a + b; a = b; b = next;\n        }\n    }\n}"
+    },
+    "prime": {
+      "Python": "def is_prime(n):\n    if n < 2: return False\n    for i in range(2, int(n ** 0.5) + 1):\n        if n % i == 0: return False\n    return True\n\nprint(is_prime(29), is_prime(15))"
+    },
+    "factorial": {
+      "Python": "def factorial(n):\n    res = 1\n    for i in range(2, n + 1): res *= i\n    return res\n\nprint(factorial(5))"
+    },
+    "palindrome": {
+      "Python": "def is_palindrome(s):\n    c = s.lower().replace(\" \", \"\")\n    return c == c[::-1]\n\nprint(is_palindrome(\"racecar\"))"
+    },
+    "binary_search": {
+      "Python": "def binary_search(arr, target):\n    lo, hi = 0, len(arr) - 1\n    while lo <= hi:\n        mid = (lo + hi) // 2\n        if arr[mid] == target: return mid\n        if arr[mid] < target: lo = mid + 1\n        else: hi = mid - 1\n    return -1\n\nprint(binary_search([2, 5, 8, 12, 16], 12))"
+    }
+  },
+  "study_tips_and_plans": {
+    "study_tips": "**5 High-Impact Placement Study Tips**\n\n1. **Active Recall First:** Flip flashcards or solve 5 MCQs before re-reading notes.\n2. **25-Minute Sprints:** Use focused 25-min blocks with 5-min breaks.\n3. **Mistake Vault Loop:** Re-test every missed quiz question within 24 hours.\n4. **Code by Hand:** Trace loops, pointers, and SQL joins without an IDE.\n5. **Explain Out Loud:** If you can teach a concept in 3 sentences, you own it.",
+    "study_plan": "**Smart 3-Step Daily Study Plan**\n\n1. **Learn (15 min):** Read 1 core chapter and click **Save to Notes**.\n2. **Practice (10 min):** Run a **10-Minute Timed Quiz**.\n3. **Revise (5 min):** Flip 10 **Flashcards** and clear your **Mistake Vault**.",
+    "joke": "Why do programmers prefer dark mode?\n\nBecause **light attracts bugs!**",
+    "motivation": "Every 15-minute session compounds! Even **one chapter or 5 flashcards today** keeps your streak alive and puts you ahead of yesterday."
+  },
+  "navigation_commands": [
+    { "keywords": ["dashboard", "home"], "path": "/home", "label": "Dashboard" },
+    { "keywords": ["notes", "study notes"], "path": "/notes", "label": "Study Notes" },
+    { "keywords": ["flashcard", "flashcards"], "path": "/flashcards", "label": "Flashcards" },
+    { "keywords": ["analytics", "report", "progress"], "path": "/analytics", "label": "Progress Analytics" },
+    { "keywords": ["learn", "subjects", "roadmap"], "path": "/learn", "label": "Learn & Subjects" },
+    { "keywords": ["profile", "account"], "path": "/profile", "label": "Profile" },
+    { "keywords": ["achievements", "badges"], "path": "/achievements", "label": "Achievements" },
+    { "keywords": ["mistake vault", "mistakes"], "path": "/mistake-vault", "label": "Mistake Vault" },
+    { "keywords": ["settings"], "path": "/settings", "label": "Settings" },
+    { "keywords": ["quiz hub", "quizzes", "quiz"], "path": "/quiz", "label": "Quiz Hub" }
+  ]
+}

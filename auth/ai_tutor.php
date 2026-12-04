@@ -1,4 +1,5 @@
 <?php
+set_time_limit(60);
 // AI Tutor API Endpoint - Synapse AI Backend with RAG Weighted Scoring & Stemming
 header("Content-Type: application/json; charset=UTF-8");
 header("Access-Control-Allow-Origin: *");
@@ -11,6 +12,70 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'OPTIONS') {
 }
 
 require_once __DIR__ . '/../config/db.php';
+require_once __DIR__ . '/code_runner_helper.php';
+if (file_exists(__DIR__ . '/../.env.secret.php')) {
+    @include_once __DIR__ . '/../.env.secret.php';
+}
+
+function synapse_query_fast_api($question, $history = [], $preferredName = '') {
+    if (!defined('SYNAPSE_AI_API_KEY') || SYNAPSE_AI_API_KEY === '' || SYNAPSE_AI_API_KEY === '<PASTE_YOUR_API_KEY_HERE>') {
+        return null;
+    }
+    $url = 'https://api.groq.com/openai/v1/chat/completions';
+
+    $userName = !empty($preferredName) ? $preferredName : 'THARUN';
+    $systemPrompt = "You are SYNAPSE AI, an ultra-helpful, friendly study, coding, and general knowledge companion for {$userName}. " .
+        "Answer every question directly, accurately, and concisely. Current year is 2026 (C. Joseph Vijay is the Chief Minister of Tamil Nadu since May 10, 2026).";
+
+    $messages = [['role' => 'system', 'content' => $systemPrompt]];
+    if (is_array($history)) {
+        foreach (array_slice($history, -6) as $h) {
+            $r = (($h['role'] ?? '') === 'assistant') ? 'assistant' : 'user';
+            $c = trim((string)($h['content'] ?? ''));
+            if ($c !== '') {
+                $messages[] = ['role' => $r, 'content' => $c];
+            }
+        }
+    }
+    $messages[] = ['role' => 'user', 'content' => (string)$question];
+
+    $models = ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'llama-3.1-8b-instant'];
+    foreach ($models as $model) {
+        $ch = @curl_init($url);
+        if (!$ch) return null;
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_POST, true);
+        curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode([
+            'model' => $model,
+            'messages' => $messages,
+            'temperature' => 0.4,
+            'max_tokens' => 1024,
+        ]));
+        curl_setopt($ch, CURLOPT_HTTPHEADER, [
+            'Content-Type: application/json',
+            'Authorization: Bearer ' . SYNAPSE_AI_API_KEY,
+        ]);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 3);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 10);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
+        $res = @curl_exec($ch);
+        $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $cerr = curl_error($ch);
+        curl_close($ch);
+
+        if ($code >= 200 && $code < 300 && !empty($res)) {
+            $data = json_decode($res, true);
+            $reply = trim((string)($data['choices'][0]['message']['content'] ?? ''));
+            if ($reply !== '') return $reply;
+        }
+        @file_put_contents(__DIR__ . '/../ai_debug.log', date('c') . " GROQ model={$model} HTTP={$code} ERR={$cerr}\n", FILE_APPEND);
+        if ($code !== 404 && $code !== 400) {
+            break;
+        }
+    }
+    return null;
+}
 
 // Helper functions for LLM routing and Conversational Intelligence
 function synapse_build_llm_messages($systemPrompt, $question, $history = []) {
@@ -39,6 +104,51 @@ function synapse_is_valid_llm_text($text) {
         return false;
     }
     return true;
+}
+
+function synapse_query_ollama($question, $history = [], $preferredName = '') {
+    $systemPrompt = "You are SYNAPSE AI Study Assistant, built by Tharun, Kishore & Team (SYNAPSE AI v1.0 Foundation -> v2.0 Cross-Platform Sync -> v3.0 Pro AI Copilot). " .
+        "Give clear, structured, accurate answers for Python, Java, C, SQL/DBMS, DSA, OS, Computer Networks, AI/ML, and Aptitude. " .
+        "When asked for code, provide clean runnable code, sample output, and a brief explanation.";
+    if (!empty($preferredName)) {
+        $systemPrompt .= " Address the student as {$preferredName} when natural.";
+    }
+
+    $historyText = '';
+    if (is_array($history) && !empty($history)) {
+        foreach (array_slice($history, -4) as $h) {
+            $r = (($h['role'] ?? '') === 'user') ? 'Student' : 'Assistant';
+            $c = trim((string)($h['content'] ?? ''));
+            if ($c !== '') $historyText .= "{$r}: {$c}\n";
+        }
+    }
+
+    $ch = @curl_init('http://127.0.0.1:11434/api/generate');
+    if (!$ch) return null;
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_POST, true);
+    curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode([
+        'model' => 'qwen2.5-coder:3b',
+        'prompt' => "{$systemPrompt}\n\n{$historyText}Student: {$question}\nAssistant:",
+        'stream' => false,
+        'keep_alive' => '15m',
+        'options' => ['temperature' => 0.4, 'num_predict' => 512],
+    ]));
+    curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 3);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 35);
+    $res = @curl_exec($ch);
+    $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    if ($code >= 200 && $code < 300 && !empty($res)) {
+        $data = json_decode($res, true);
+        $reply = trim((string)($data['response'] ?? ''));
+        if ($reply !== '') {
+            return $reply;
+        }
+    }
+    return null;
 }
 
 function synapse_query_local_python_llm($question, $history = [], $preferredName = '', $includeFormulas = true, $includeExamples = true, $useEmojis = false) {
@@ -1502,6 +1612,129 @@ try {
             ]
         ]);
         exit();
+    }
+
+    // Real multi-language code sandbox execution (Python, JS, Java, C, C++, SQL, PHP)
+    $customStdin = (string)($input['stdin'] ?? $_POST['stdin'] ?? '');
+    $codeResult = synapse_try_execute_code($question, $customStdin);
+    if (is_array($codeResult) && !empty($codeResult['reply'])) {
+        $codeReply = trim((string)$codeResult['reply']);
+        echo json_encode([
+            'status' => 'success',
+            'success' => true,
+            'reply' => $codeReply,
+            'data' => [
+                'question' => $question,
+                'reply' => $codeReply,
+                'paragraph1' => $codeReply,
+                'paragraph2' => '',
+                'answer' => $codeReply,
+                'matched_subject' => $codeResult['matched_subject'] ?? null,
+                'matched_chapter' => null,
+                'matched_topic' => $codeResult['matched_topic'] ?? 'Code Execution',
+                'tutor_name' => 'SYNAPSE AI',
+                'created_at' => date('Y-m-d H:i:s')
+            ]
+        ]);
+        exit();
+    }
+
+    // Priority 3a: Fast External AI API (when configured in git-ignored .env.secret.php)
+    $fastReply = synapse_query_fast_api($question, $history, $preferredName);
+    if ($fastReply !== null) {
+        echo json_encode([
+            'status' => 'success',
+            'success' => true,
+            'reply' => $fastReply,
+            'data' => [
+                'question' => $question,
+                'reply' => $fastReply,
+                'paragraph1' => $fastReply,
+                'paragraph2' => '',
+                'answer' => $fastReply,
+                'matched_subject' => null,
+                'matched_chapter' => null,
+                'matched_topic' => null,
+                'tutor_name' => 'SYNAPSE AI',
+                'created_at' => date('Y-m-d H:i:s')
+            ]
+        ]);
+        exit();
+    }
+
+    // Priority 3b: Local Ollama qwen2.5-coder:3b (http://127.0.0.1:11434/api/generate)
+    $ollamaReply = synapse_query_ollama($question, $history, $preferredName);
+    if ($ollamaReply !== null) {
+        echo json_encode([
+            'status' => 'success',
+            'success' => true,
+            'reply' => $ollamaReply,
+            'data' => [
+                'question' => $question,
+                'reply' => $ollamaReply,
+                'paragraph1' => $ollamaReply,
+                'paragraph2' => '',
+                'answer' => $ollamaReply,
+                'matched_subject' => null,
+                'matched_chapter' => null,
+                'matched_topic' => null,
+                'tutor_name' => 'SYNAPSE AI',
+                'created_at' => date('Y-m-d H:i:s')
+            ]
+        ]);
+        exit();
+    }
+
+    // Dynamic JSON Knowledge Base lookup (data/ai_knowledge_base.json)
+    $kbPath = __DIR__ . '/../data/ai_knowledge_base.json';
+    if (file_exists($kbPath)) {
+        $kb = json_decode(file_get_contents($kbPath), true);
+        if (is_array($kb) && !empty($kb['subjects'])) {
+            $qLow = strtolower(trim($question));
+            foreach ($kb['subjects'] as $subj) {
+                $sKey = strtolower((string)($subj['key'] ?? ''));
+                $sName = strtolower((string)($subj['name'] ?? ''));
+                if ($sKey !== '' && (preg_match('/\b' . preg_quote($sKey, '/') . '\b/i', $qLow) || strpos($qLow, $sName) !== false)) {
+                    $kbReply = '';
+                    $kbTopic = $subj['name'];
+                    if (preg_match('/\b(short notes|notes|cheat sheet|summary)\b/i', $qLow) && !empty($subj['short_notes'])) {
+                        $kbReply = "**{$subj['name']} — Short Notes**\n\n" . $subj['short_notes'];
+                        $kbTopic = 'Short Notes';
+                    } elseif (preg_match('/\b(formula|formulas|syntax|complexity)\b/i', $qLow) && !empty($subj['formulas'])) {
+                        $kbReply = "**{$subj['name']} — Important Formulas & Rules**\n\n" . $subj['formulas'];
+                        $kbTopic = 'Formulas';
+                    } elseif (preg_match('/\b(interview|questions|viva|qa)\b/i', $qLow) && !empty($subj['interview_qa'])) {
+                        $kbReply = "**Top {$subj['name']} Interview Questions**\n\n" . implode("\n", $subj['interview_qa']);
+                        $kbTopic = 'Interview Q&A';
+                    } elseif (preg_match('/\b(what is|explain|about|overview)\b/i', $qLow) && !empty($subj['explanation'])) {
+                        $kbReply = "**{$subj['name']}**\n\n" . $subj['explanation'];
+                        if ($includeExamples && !empty($subj['code_example'])) {
+                            $langTag = in_array($sKey, ['python', 'java', 'c', 'sql'], true) ? $sKey : 'text';
+                            $kbReply .= "\n\n```{$langTag}\n{$subj['code_example']}\n```";
+                        }
+                    }
+                    if ($kbReply !== '') {
+                        echo json_encode([
+                            'status' => 'success',
+                            'success' => true,
+                            'reply' => $kbReply,
+                            'data' => [
+                                'question' => $question,
+                                'reply' => $kbReply,
+                                'paragraph1' => $kbReply,
+                                'paragraph2' => '',
+                                'answer' => $kbReply,
+                                'matched_subject' => $subj['name'],
+                                'matched_topic' => $kbTopic,
+                                'tutor_name' => 'SYNAPSE AI',
+                                'created_at' => date('Y-m-d H:i:s')
+                            ]
+                        ]);
+                        exit();
+                    }
+                }
+            }
+        }
     }
 
     // Local Python LLM server (http://127.0.0.1:5005/chat, zero external APIs)
