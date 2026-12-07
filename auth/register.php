@@ -143,9 +143,9 @@ try {
             'email' => $email,
             'phone' => $phone,
             'interests' => $interestsArray,
-            'course' => 'B.Tech Computer Science · Year 3',
+            'course' => '',
             'preferred_language' => 'English',
-            'study_goal' => '25 min / day',
+            'study_goal' => '',
             'profile_photo' => null,
             'photo_url' => null,
             'avatar_url' => null

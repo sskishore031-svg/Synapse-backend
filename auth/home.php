@@ -204,6 +204,15 @@ try {
         }
     } catch (Exception $e) {}
 
+    $quizMap = [];
+    try {
+        $qMapStmt = $pdo->prepare("SELECT subject_id, COUNT(*) as cnt FROM quiz_records WHERE user_id = :uid GROUP BY subject_id");
+        $qMapStmt->execute(['uid' => $uid]);
+        while ($r = $qMapStmt->fetch()) {
+            $quizMap[(string)$r['subject_id']] = (int)$r['cnt'];
+        }
+    } catch (Exception $e) {}
+
     $subjectsOutput = [];
     $totalCompletedChapters = 0;
     foreach ($curriculumCatalog as $c) {
@@ -211,7 +220,7 @@ try {
         $sslug = $c['slug'];
         $completed = $compMap[$sid] ?? $compMap[$sslug] ?? 0;
         $totalCompletedChapters += $completed;
-        $pct = (int)round(($completed / $c['total']) * 100);
+        $pct = (int)round((min($c['total'], $completed) / max(1, $c['total'])) * 100);
 
         $subjectsOutput[] = [
             'id' => $c['id'],

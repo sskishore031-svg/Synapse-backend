@@ -42,11 +42,13 @@ try {
         $stmt = $pdo->prepare("SELECT * FROM users WHERE id = :id LIMIT 1");
         $stmt->execute(['id' => $userId]);
         $user = $stmt->fetch(PDO::FETCH_ASSOC);
-    } elseif (!empty($email)) {
+    }
+    if (!$user && !empty($email)) {
         $stmt = $pdo->prepare("SELECT * FROM users WHERE email = :email LIMIT 1");
         $stmt->execute(['email' => $email]);
         $user = $stmt->fetch(PDO::FETCH_ASSOC);
-    } else {
+    }
+    if (!$user && empty($userId) && empty($email)) {
         // Fallback: load first active user so screen never hard-fails
         $stmt = $pdo->query("SELECT * FROM users ORDER BY id ASC LIMIT 1");
         $user = $stmt->fetch(PDO::FETCH_ASSOC);
@@ -72,11 +74,11 @@ try {
         'email' => $user['email'] ?? '',
         'phone' => !empty($user['phone']) ? $user['phone'] : (!empty($user['phone_number']) ? $user['phone_number'] : ''),
         'phone_number' => !empty($user['phone_number']) ? $user['phone_number'] : (!empty($user['phone']) ? $user['phone'] : ''),
-        'bio' => !empty($user['bio']) ? $user['bio'] : 'Learning, exploring and building a better version of myself.',
-        'course' => !empty($user['course']) ? $user['course'] : 'B.Tech Computer Science · Year 3',
-        'year' => !empty($user['course']) ? $user['course'] : 'Year 3',
+        'bio' => !empty($user['bio']) ? $user['bio'] : '',
+        'course' => !empty($user['course']) ? $user['course'] : '',
+        'year' => !empty($user['course']) ? $user['course'] : '',
         'preferred_language' => 'English',
-        'study_goal' => !empty($user['study_goal']) ? $user['study_goal'] : '25 min / day',
+        'study_goal' => !empty($user['study_goal']) ? $user['study_goal'] : '',
         'streak' => $stats['user_streak'],
         'user_streak' => $stats['user_streak'],
         'notifications_enabled' => true,

@@ -28,11 +28,13 @@ try {
         $stmt = $pdo->prepare("SELECT * FROM users WHERE id = :id LIMIT 1");
         $stmt->execute(['id' => $userId]);
         $user = $stmt->fetch(PDO::FETCH_ASSOC);
-    } elseif (!empty($email)) {
+    }
+    if (!$user && !empty($email)) {
         $stmt = $pdo->prepare("SELECT * FROM users WHERE email = :email LIMIT 1");
         $stmt->execute(['email' => $email]);
         $user = $stmt->fetch(PDO::FETCH_ASSOC);
-    } else {
+    }
+    if (!$user && empty($userId) && empty($email)) {
         $stmt = $pdo->query("SELECT * FROM users ORDER BY id ASC LIMIT 1");
         $user = $stmt->fetch(PDO::FETCH_ASSOC);
     }

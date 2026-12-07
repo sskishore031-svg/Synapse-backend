@@ -209,6 +209,36 @@ if ($action === 'pull' || $action === 'get_progress') {
             ];
         }, $lessonRows);
 
+        // Also include Web-marked completions from user_chapter_completions
+        try {
+            $seenKeys = [];
+            foreach ($progressList as $p) {
+                $seenKeys[$p['trackId'] . ':' . $p['chapterIndex']] = true;
+            }
+            $wcStmt = $pdo->prepare("SELECT subject_id, chapter_id, UNIX_TIMESTAMP(completed_at) * 1000 as completedAt FROM user_chapter_completions WHERE user_id = :uid");
+            $wcStmt->execute(['uid' => $uid]);
+            while ($wc = $wcStmt->fetch(PDO::FETCH_ASSOC)) {
+                $sid = (string)$wc['subject_id'];
+                $cid = max(1, (int)$wc['chapter_id']);
+                $k = $sid . ':' . $cid;
+                if (!isset($seenKeys[$k])) {
+                    $seenKeys[$k] = true;
+                    $progressList[] = [
+                        'lessonId'        => $sid . '_ch_' . $cid,
+                        'trackId'         => $sid,
+                        'userId'          => (string)$uid,
+                        'chapterIndex'    => $cid,
+                        'conceptDone'     => true,
+                        'quizDone'        => false,
+                        'lessonCompleted' => true,
+                        'quizCompleted'   => false,
+                        'isCompleted'     => true,
+                        'completedAt'     => (int)($wc['completedAt'] ?? (time() * 1000))
+                    ];
+                }
+            }
+        } catch (Exception $e) {}
+
         // 2. Quiz attempts
         $quizAttempts = [];
         try {
