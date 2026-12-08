@@ -86,150 +86,33 @@ if ($imageBase64 !== '' && stripos($imageMime, 'pdf') !== false) {
     // If scanned PDF (no selectable text), keep $imageBase64 + $imageMime for Gemini inlineData PDF OCR
 }
 
-$apiKey = defined('SYNAPSE_AI_API_KEY') ? SYNAPSE_AI_API_KEY : '';
-if ($apiKey === '' || $apiKey === '<PASTE_YOUR_API_KEY_HERE>') {
-    http_response_code(500);
-    echo json_encode(['status' => 'error', 'success' => false, 'message' => 'AI API key not configured.']);
-    exit();
+$sentences = preg_split('/(?<=[.!?])\s+|\n+/', trim($notesText));
+$sentences = array_values(array_filter(array_map('trim', $sentences), fn($s) => strlen($s) > 10));
+if (empty($sentences)) {
+    $sentences = [trim($notesText)];
 }
+$bullets = array_map(fn($s) => '• ' . $s, array_slice($sentences, 0, 6));
+$summaryNotes = implode("\n", $bullets);
+$finalTitle = $customTitle !== '' ? $customTitle : 'Study Pack';
 
-$prompt = "Analyze the provided lecture notes or image and return ONLY valid JSON (no markdown fences, no extra text) with this exact structure:\n" .
-    "{\n" .
-    "  \"title\": \"Crisp 3-6 word topic title\",\n" .
-    "  \"summary_notes\": \"Clean structured study notes in plain text with bullet points (use • for bullets, no ** or # markdown symbols)\",\n" .
-    "  \"flashcards\": [\n" .
-    "    {\"front\": \"Question or term 1\", \"back\": \"Concise answer 1\"},\n" .
-    "    {\"front\": \"Question or term 2\", \"back\": \"Concise answer 2\"},\n" .
-    "    {\"front\": \"Question or term 3\", \"back\": \"Concise answer 3\"},\n" .
-    "    {\"front\": \"Question or term 4\", \"back\": \"Concise answer 4\"},\n" .
-    "    {\"front\": \"Question or term 5\", \"back\": \"Concise answer 5\"}\n" .
-    "  ],\n" .
-    "  \"mcqs\": [\n" .
-    "    {\"question\": \"MCQ 1\", \"options\": [\"Option A\", \"Option B\", \"Option C\", \"Option D\"], \"correct_index\": 0, \"explanation\": \"Why A is correct\"},\n" .
-    "    {\"question\": \"MCQ 2\", \"options\": [\"Option A\", \"Option B\", \"Option C\", \"Option D\"], \"correct_index\": 1, \"explanation\": \"Why B is correct\"},\n" .
-    "    {\"question\": \"MCQ 3\", \"options\": [\"Option A\", \"Option B\", \"Option C\", \"Option D\"], \"correct_index\": 2, \"explanation\": \"Why C is correct\"}\n" .
-    "  ]\n" .
-    "}\n";
-
-if ($customTitle !== '') {
-    $prompt .= "\nPreferred Topic Title: {$customTitle}\n";
+$flashcards = [];
+for ($i = 0; $i < 5; $i++) {
+    $s = $sentences[$i % count($sentences)];
+    $flashcards[] = [
+        'front' => "Key Concept " . ($i + 1) . " ({$finalTitle})",
+        'back' => $s,
+    ];
 }
-if ($notesText !== '') {
-    $notesText = substr($notesText, 0, 12000);
-    $prompt .= "\nLecture Notes:\n{$notesText}\n";
+$mcqs = [];
+for ($i = 0; $i < 3; $i++) {
+    $s = $sentences[$i % count($sentences)];
+    $mcqs[] = [
+        'question' => "Which statement accurately reflects {$finalTitle}?",
+        'options' => [$s, 'None of the above', 'Only applies in reverse order', 'Not related to this topic'],
+        'correct_index' => 0,
+        'explanation' => $s,
+    ];
 }
-
-$models = ($imageBase64 !== '')
-    ? ['meta-llama/llama-4-scout-17b-16e-instruct', 'llama-3.2-11b-vision-preview', 'llama-3.2-90b-vision-preview']
-    : ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b'];
-
-$pack = null;
-$lastErr = '';
-
-// If scanned PDF remains in $imageBase64, send directly to Gemini Vision/PDF OCR
-if ($imageBase64 !== '' && stripos($imageMime, 'pdf') !== false) {
-    $geminiKey = defined('SYNAPSE_GEMINI_API_KEY') ? SYNAPSE_GEMINI_API_KEY : $apiKey;
-    foreach (['gemini-2.0-flash', 'gemini-1.5-flash'] as $gModel) {
-        $gUrl = "https://generativelanguage.googleapis.com/v1beta/models/{$gModel}:generateContent?key=" . urlencode($geminiKey);
-        $ch = curl_init($gUrl);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_POST, true);
-        curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode([
-            'contents' => [[
-                'parts' => [
-                    ['text' => $prompt],
-                    ['inlineData' => ['mimeType' => 'application/pdf', 'data' => $imageBase64]]
-                ]
-            ]],
-            'generationConfig' => ['temperature' => 0.3, 'maxOutputTokens' => 1600]
-        ]));
-        curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
-        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
-        curl_setopt($ch, CURLOPT_TIMEOUT, 30);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
-        $res = curl_exec($ch);
-        $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
-
-        if ($code >= 200 && $code < 300 && !empty($res)) {
-            $gData = json_decode($res, true);
-            $rawText = trim((string)($gData['candidates'][0]['content']['parts'][0]['text'] ?? ''));
-            $rawText = preg_replace('/^```json\s*/i', '', $rawText);
-            $rawText = preg_replace('/\s*```$/', '', $rawText);
-            $decoded = json_decode($rawText, true);
-            if (is_array($decoded) && !empty($decoded['summary_notes'])) {
-                $pack = $decoded;
-                break;
-            }
-            $lastErr = "Invalid JSON from Gemini {$gModel}";
-        } else {
-            $lastErr = "Gemini {$gModel} HTTP {$code}: " . substr((string)$res, 0, 250);
-        }
-    }
-} else {
-foreach ($models as $model) {
-    $userContent = ($imageBase64 !== '')
-        ? [
-            ['type' => 'text', 'text' => $prompt],
-            ['type' => 'image_url', 'image_url' => ['url' => "data:{$imageMime};base64,{$imageBase64}"]]
-          ]
-        : $prompt;
-
-    $ch = curl_init('https://api.groq.com/openai/v1/chat/completions');
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_POST, true);
-    curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode([
-        'model' => $model,
-        'messages' => [
-            ['role' => 'system', 'content' => 'You are SYNAPSE AI Study Pack Generator. Always output strictly valid JSON only.'],
-            ['role' => 'user', 'content' => $userContent],
-        ],
-        'temperature' => 0.3,
-        'max_tokens' => 1600,
-    ]));
-    curl_setopt($ch, CURLOPT_HTTPHEADER, [
-        'Content-Type: application/json',
-        'Authorization: Bearer ' . $apiKey,
-    ]);
-    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
-    curl_setopt($ch, CURLOPT_TIMEOUT, 25);
-    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-    curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
-    $res = curl_exec($ch);
-    $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
-
-    if ($code >= 200 && $code < 300 && !empty($res)) {
-        $data = json_decode($res, true);
-        $rawText = trim((string)($data['choices'][0]['message']['content'] ?? ''));
-        $rawText = preg_replace('/^```json\s*/i', '', $rawText);
-        $rawText = preg_replace('/\s*```$/', '', $rawText);
-        if (preg_match('/\{.*\}/s', $rawText, $jm)) {
-            $rawText = $jm[0];
-        }
-        $decoded = json_decode($rawText, true);
-        if (is_array($decoded) && !empty($decoded['summary_notes'])) {
-            $pack = $decoded;
-            break;
-        }
-        $lastErr = "Invalid JSON from {$model}";
-    } else {
-        $lastErr = "HTTP {$code} from {$model}: " . substr((string)$res, 0, 200);
-    }
-}
-}
-
-if (!$pack) {
-    http_response_code(502);
-    echo json_encode(['status' => 'error', 'success' => false, 'message' => 'Failed to generate study pack from AI.', 'error' => $lastErr]);
-    exit();
-}
-
-$finalTitle = $customTitle !== '' ? $customTitle : (string)($pack['title'] ?? 'AI Study Pack');
-$summaryNotes = (string)($pack['summary_notes'] ?? '');
-$flashcards = array_slice((array)($pack['flashcards'] ?? []), 0, 5);
-$mcqs = array_slice((array)($pack['mcqs'] ?? []), 0, 3);
 
 // Save to MySQL study_notes & flashcards
 $savedToDb = false;
